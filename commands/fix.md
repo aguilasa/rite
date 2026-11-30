@@ -24,7 +24,8 @@ One fix per invocation, then stop. Batches are `/rite:fix-all`.
      write one that shows the problem into the Evidence section first, runnable from the repository
      root over files it holds. If the problem cannot be made observable,
      `rite mark <FIX> blocked --reason "..." --unblocked-by "<command>" --commit` and stop.
-   - *Reproduced* → paste the decisive output under the Execution Log and continue.
+   - *Reproduced* → paste the decisive output under the Execution Log and continue (out of the
+     cycle's scope → ask whether to defer it).
 4. **Root cause**: confirm or correct that section before changing anything. A defect in generated
    output is fixed in the generator.
 5. **Repair** inside the fix's scope. Where the project has tests, add one that fails without the
@@ -75,9 +76,11 @@ and their `id`; the tables in the progress and fixes files are views the CLI ren
   own SHA). No work commit, only a document outside git: `--no-repo --reason "…"`, never borrow HEAD.
 - Others: `rite mark <ID> blocked|skipped --reason "…" --commit`, `mark-reviewed <ID> [--fixes …]`,
   `mark-stale <FIX> --reason "…"`, `rebind <ID> --sha <commit>` after a squash.
+- `rite defer <FIX> --reason "…" --tracked-in <ref>`: a real fix left out of the cycle, only on the
+  user's word (`--yes`: leave it open).
 - A fix blocked by the environment adds `--unblocked-by "<command that passes once it is there>"`.
-  Partial work: commit what is coherent, then `mark blocked` with the `--reason` naming what is
-  missing and the partial SHA — never `close` (not done), never `mark-stale` (the symptom is there).
+  Partial work: commit what is coherent, then `mark blocked`, the `--reason` naming what is missing
+  and the partial SHA — never `close` or `mark-stale`.
 - A **local cycle** (`"local": true`) writes the same fields and commits nothing, by design; never
   commit its documents yourself.
 

@@ -413,7 +413,9 @@ def cmd_status(project: Project, args) -> int:
             + (f"; aged: {', '.join(s['review_aged'])}" if s["review_aged"] else ""),
             "  open fixes: " + ", ".join(f"{k} {v}" for k, v in fx.items())
             + (f"; blocked: {s['open_fixes_blocked']} — {selection.until(s['blocked_fixes'])}"
-               if s["blocked_fixes"] else ""),
+               if s["blocked_fixes"] else "")
+            + (f"; deferred: {', '.join(f'{k} ({v or chr(8212)})' for k, v in s['deferred_fixes'].items())}"
+               if s["deferred_fixes"] else ""),
             f"  next task: {s['next_task']['id'] or '— ' + s['next_task']['reason']}",
             f"  next review: {s['next_review']['id'] or '—'}",
             f"  next fix: {s['next_fix']['id'] or '—'}",

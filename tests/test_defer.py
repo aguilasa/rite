@@ -81,6 +81,13 @@ class DeferTest(FixtureCase):
                                               "tracked_in": URL}])
         self.assertNotIn(self.fix, [k["fix"] for k in retro["keep"]])
 
+    def test_status_lists_it_apart_with_where_it_is_tracked(self):
+        self.defer("--tracked-in", URL)
+        cyc = self.js("status", "--cycle", "alpha")["cycles"][0]
+        self.assertEqual(cyc["deferred_fixes"], {self.fix: URL})
+        self.assertEqual(cyc["open_fixes"]["high"], 0)
+        self.assertIn(f"deferred: {self.fix} ({URL})", self.ok("status", "--cycle", "alpha"))
+
     def test_a_high_fix_deferred_without_tracked_in_warns(self):
         self.defer()
         self.assertTrue(any("without tracked_in" in w for w in self.warnings()), self.warnings())

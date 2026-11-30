@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **`rite defer`** closes a fix as `deferred`: a real problem, still there, left out of the cycle by
+  the user's decision, with its reason and where it is tracked (`--tracked-in`), and no commit
+  borrowed. `close-cycle` no longer waits on it; `status`, `stats` and the retro show it apart, and
+  `/rite:fix` and `/rite:fix-all` ask before deferring a fix out of scope (#31).
+
 ## [0.35.0] — 2026-11-24
 
 ### Added

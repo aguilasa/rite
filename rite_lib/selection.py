@@ -160,6 +160,8 @@ def summary(cycle: Cycle, *, review_age_days: int, today: dt.date | None = None)
         "open_fixes": by_sev,  # blocked included: waiting is still debt
         "open_fixes_blocked": len(waiting),
         "blocked_fixes": waiting,
+        # closed, but a problem still there: where each one is tracked
+        "deferred_fixes": {f.id: f.fields.get("tracked_in") for f in cycle.fixes if f.status == "deferred"},
         "next_task": task_pick,
         "next_review": review_pick,
         "next_fix": fix_pick,

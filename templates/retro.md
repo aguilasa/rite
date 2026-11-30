@@ -13,6 +13,11 @@ Phases: {{phases}}
 <!-- one line per group: count, kind (bookkeeping | engineering), fix IDs. The bookkeeping and
      engineering totals are the sums of these counts. -->
 
+## Deferred
+
+<!-- from `rite retro-suggest` `deferred` only: fix ID, severity, title, where it is tracked
+     ("nowhere" is itself a finding). A problem still there, out of the root-cause groups. -->
+
 ## Proposals
 
 <!-- each proposal: ID (K1, P1, R1, X1), [recommended] or [optional], the proposal, its fix IDs,

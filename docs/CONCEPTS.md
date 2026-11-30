@@ -71,13 +71,15 @@ keep their history (`git mv`).
 - **Links in the JSON resolve as they did in frontmatter**: a cycle's `plan`, `profile`, `pitfalls`
   from its progress file, an item's `source_of_truth` from its own file.
 - **Vocabulary is closed**: task status `pending | in-progress | done | blocked | skipped`; fix status
-  `pending | in-progress | done | blocked | stale`; severity `critical | high | medium | low`;
+  `pending | in-progress | done | blocked | stale | deferred`; severity `critical | high | medium | low`;
   `reviewed_on` is `null` (not reviewable), `pending`, or a date.
   The progress view's **Review** column (and the board's) is derived from these, never stored:
   `awaiting` (done, `reviewed_on: pending`), `in review` (`rite begin review` set `review_started_at`),
   `changes` (reviewed, a fix going back to the task — fixes of fixes too — is open), `approved`
   (reviewed, none open), `—` before the task is done.
-- **Deleting is for mistakes; giving up is `skipped` / `stale`.** `rite delete` removes an item never
+- **Deleting is for mistakes; giving up is `skipped` / `stale` / `deferred`.** A `deferred` fix is real
+  and still there, left out of the cycle by the user's decision (`rite defer`): closed, with its reason
+  and `tracked_in` — where the problem lives on — and no commit. `rite delete` removes an item never
   worked on (a duplicate, one created by mistake) and keeps its ID under `deleted` in the state file,
   so no later item gets that number and `git log --grep <ID>` stays one item's history. An item with
   a work commit is given up instead: its record stays.

@@ -23,7 +23,8 @@ One fix per invocation, then stop. Batches are `/rite:fix-all`.
      write one that shows the problem into the Evidence section first, runnable from the repository
      root over files it holds. If the problem cannot be made observable,
      `rite mark <FIX> blocked --reason "..." --unblocked-by "<command>" --commit` and stop.
-   - *Reproduced* → paste the decisive output under the Execution Log and continue.
+   - *Reproduced* → paste the decisive output under the Execution Log and continue (out of the
+     cycle's scope → ask whether to defer it).
 4. **Root cause**: confirm or correct that section before changing anything. A defect in generated
    output is fixed in the generator.
 5. **Repair** inside the fix's scope. Where the project has tests, add one that fails without the

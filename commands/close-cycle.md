@@ -33,7 +33,8 @@ Arguments: `$ARGUMENTS`
 
 ## Report
 
-Cycle, from → to · preconditions passed or the blockers · files whose links were rewritten · bare paths rewritten · lines
+Cycle, from → to · preconditions passed or the blockers · deferred fixes (`rite status`'s
+`deferred_fixes`) with where each is tracked · files whose links were rewritten · bare paths rewritten · lines
 not rewritten · commit SHA · next: `/rite:retro <cycle>` (it reads the partial retros of the cycle and
 does not propose again what they decided).
 

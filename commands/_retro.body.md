@@ -28,7 +28,8 @@ them it covers the whole cycle, normally after `/rite:close-cycle`.
 3. **Candidates**: `rite retro-suggest <cycle> <scope> --json` — per fix, its paths and the pitfalls
    entries they match; entries proven in two or more cycles; entries whose paths are gone; a profile
    over `[profile].max_kb`; profile sections the previous cycle filled and this one left empty;
-   `partials`, the partial retros already written. It measures; you decide.
+   `partials`, the partial retros already written; `deferred`, fixes left out of the cycle by decision
+   (not a root cause yet: listed in their own section). It measures; you decide.
 4. **Read** every fix in `fix_files` — Problem, Root cause, Fix — and skim the Execution Logs of the
    tasks with the most fixes (`fixes_by_origin`). Read the profile and, by search, the pitfalls entries
    that those fixes touch; read earlier retros in `[paths].archive_dir` if any. Read each file of
