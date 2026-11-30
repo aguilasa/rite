@@ -192,7 +192,11 @@ def suggest(project: Project, cycle: Cycle, previous: str | None = None,
 
     # a retro of some phases weighs only their fixes; prune and carry-over stay the cycle's
     pool = items_in(cycle, phases)[1] if phases else cycle.fixes
-    fixes = sorted((f for f in pool if f.status != "stale"), key=lambda f: f.id)
+    # a deferred fix taught nothing yet: it is listed apart, with where it is tracked
+    fixes = sorted((f for f in pool if f.status not in ("stale", "deferred")), key=lambda f: f.id)
+    deferred = [{"fix": f.id, "title": f.title, "severity": f.fields.get("severity"),
+                 "tracked_in": f.fields.get("tracked_in")}
+                for f in sorted(pool, key=lambda f: f.id) if f.status == "deferred"]
     fix_paths = {f.id: _fix_paths(project, cycle, f) for f in fixes}
 
     keep = []
@@ -251,7 +255,8 @@ def suggest(project: Project, cycle: Cycle, previous: str | None = None,
 
     return {"cycle": cycle.name, "previous": prev.name if prev else None,
             "scope": {"phases": list(phases)} if phases else None,
-            "partials": partials(project, cycle), "pitfalls": files, "keep": keep, "promote": promote, "prune": prune, "carry_over": carry_over}
+            "partials": partials(project, cycle), "pitfalls": files, "keep": keep, "promote": promote, "prune": prune, "carry_over": carry_over,
+            "deferred": deferred}
 
 
 def render_text(s: dict) -> str:
@@ -272,5 +277,8 @@ def render_text(s: dict) -> str:
                      else f"  {p['file']}: {p['kb']} KB > {p['max_kb']} KB")
     lines.append(f"carry-over ({len(s['carry_over'])}):")
     lines += [f"  {c['section']} (from {c['from_cycle']})" for c in s["carry_over"]]
+    lines.append(f"deferred ({len(s['deferred'])}):")
+    lines += [f"  {d['fix']} ({d['severity']}): {d['title']} — tracked in {d['tracked_in'] or 'nowhere'}"
+              for d in s["deferred"]]
     return "\n".join(lines)
 

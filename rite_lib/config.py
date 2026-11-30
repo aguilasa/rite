@@ -103,11 +103,13 @@ ENUMS = {
 TASK_STATUSES = ("pending", "in-progress", "done", "blocked", "skipped")
 # a blocked fix waits on the environment (emulator, credential, hardware) and names in `unblocked_by`
 # the command that passes once it is there; Rite runs it to re-evaluate the block
-FIX_STATUSES = ("pending", "in-progress", "done", "blocked", "stale")
+# a deferred fix is real and still there, left out of the cycle by the user's decision (`rite defer`):
+# closed, with its reason and where it is tracked, and no commit borrowed
+FIX_STATUSES = ("pending", "in-progress", "done", "blocked", "stale", "deferred")
 # open is debt still owed — a blocked fix is waiting, not gone; closed is history. Counting open is not
 # picking: the pickers (next fix, batch-plan) leave blocked out where they pick
 OPEN_FIX_STATUSES = ("pending", "in-progress", "blocked")
-CLOSED_FIX_STATUSES = ("done", "stale")
+CLOSED_FIX_STATUSES = ("done", "stale", "deferred")
 SEVERITIES = ("critical", "high", "medium", "low")
 # done_commit of an item closed with --no-repo: its only artifact lives outside git. Not hex, never a SHA.
 NO_COMMIT = "none"

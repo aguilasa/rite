@@ -282,7 +282,7 @@ def cmd_commit_new(project: Project, args) -> int:
 
 def _result_text(verb: str, res: dict) -> str:
     lines = [f"{verb} {res['id']}"]
-    for key in ("done_on", "done_commit", "reviewed_on", "status"):
+    for key in ("done_on", "done_commit", "reviewed_on", "status", "tracked_in"):
         if res.get(key):
             lines.append(f"  {key}: {res[key]}")
     if res.get("commit"):
@@ -337,6 +337,14 @@ def cmd_mark_stale(project: Project, args) -> int:
     cycle, item = _item(project, args, args.id)
     res = ops.mark_stale(project, cycle, item, reason=args.reason, commit=not args.no_commit)
     _emit(args, res, _result_text("stale", res))
+    return EXIT_OK
+
+
+def cmd_defer(project: Project, args) -> int:
+    cycle, item = _item(project, args, args.id)
+    res = ops.defer(project, cycle, item, reason=args.reason, tracked_in=args.tracked_in or "",
+                    commit=not args.no_commit)
+    _emit(args, res, _result_text("deferred", res))
     return EXIT_OK
 
 
@@ -900,6 +908,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", required=True)
     s.add_argument("--no-commit", action="store_true")
     s.set_defaults(fn=cmd_mark_stale)
+
+    s = sub.add_parser("defer", parents=[common],
+                       help="close a fix that is real but left out of the cycle by decision (tracked elsewhere)")
+    s.add_argument("id")
+    s.add_argument("--reason", required=True, help="who decided, and why the problem is out of this cycle")
+    s.add_argument("--tracked-in", help="where the problem lives on: an issue URL, a ticket, another item")
+    s.add_argument("--no-commit", action="store_true")
+    s.set_defaults(fn=cmd_defer)
 
     s = sub.add_parser("delete", parents=[common],
                        help="delete an item never worked on (created by mistake); its ID is never reused")

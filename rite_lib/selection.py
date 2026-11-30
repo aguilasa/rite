@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from .config import OPEN_FIX_STATUSES, SEVERITIES
 from .model import Cycle, Item
 
-SATISFIED = {"done", "skipped", "stale"}
+SATISFIED = {"done", "skipped", "stale", "deferred"}
 
 
 @dataclass

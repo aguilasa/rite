@@ -380,7 +380,7 @@ class Checker:
 
     def check_done_state(self, item: Item) -> None:
         f = item.fields
-        done_like = item.status == "done" or item.status == "stale"
+        done_like = item.status in ("done", "stale", "deferred")
         for key in ("done_on",):
             val = f.get(key)
             if done_like and not (val and _DATE_RE.match(str(val))):
@@ -388,6 +388,16 @@ class Checker:
             if not done_like and val not in (None, ""):
                 self.err(item.path, f"{key} is set but status is {item.status}")
         sha = f.get("done_commit")
+        tracked = str(f.get("tracked_in") or "").strip()
+        if item.status == "deferred":
+            if sha:
+                self.err(item.path, f"status deferred with done_commit {sha}: nothing was fixed, no commit is "
+                         "borrowed (use rite.py defer)")
+            if not tracked and f.get("severity") in ("critical", "high"):
+                self.warn(item.path, f"deferred {f.get('severity')} fix without tracked_in: nothing says where "
+                          "the problem lives on")
+        elif tracked:
+            self.warn(item.path, f"tracked_in is set but status is {item.status}")
         if item.status == "done":
             if not sha:
                 self.err(item.path, "status done without done_commit (use rite.py close)")

@@ -6,7 +6,7 @@ import datetime as dt
 import statistics
 
 from . import markdown
-from .config import FIX_STATUSES, SEVERITIES, TASK_STATUSES
+from .config import CLOSED_FIX_STATUSES, FIX_STATUSES, SEVERITIES, TASK_STATUSES
 from .model import Cycle, Item, Project, display
 
 
@@ -26,7 +26,7 @@ def _active(items: list[Item]) -> list[int]:
     """Active seconds of the closed items that measured them: one closed with a period still open, or
     older than the time fields, is left out rather than guessed."""
     return [int(i.fields["active_s"]) for i in items
-            if i.status in ("done", "stale") and i.fields.get("finished_at")
+            if i.status in CLOSED_FIX_STATUSES and i.fields.get("finished_at")
             and not i.fields.get("active_since") and isinstance(i.fields.get("active_s"), int)]
 
 
@@ -107,7 +107,7 @@ def cycle_stats(project: Project, cycle: Cycle, phases: list[str] | None = None)
         },
         "fix_files": [display(project.root, f.path) for f in fixes],
         "items_without_log": [i.id for i in cycle.items
-                              if i.id in scoped and i.status in ("done", "stale")
+                              if i.id in scoped and i.status in CLOSED_FIX_STATUSES
                               and not (markdown.first_section(i.body, log_titles) or ("", ""))[1].strip()],
     }
 

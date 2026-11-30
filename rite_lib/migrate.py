@@ -85,7 +85,8 @@ TASK_STATUS = {
 FIX_STATUS = {
     "pendente": "pending", "em andamento": "in-progress", "concluída": "done", "concluída": "done",
     "concluído": "done", "concluido": "done", "envelhecida": "stale", "envelhecido": "stale",
-    "obsoleta": "stale", "bloqueada": "blocked", "bloqueado": "blocked",
+    "obsoleta": "stale", "bloqueada": "blocked", "bloqueado": "blocked", "adiada": "deferred",
+    "adiado": "deferred",
 }
 SEVERITY = {"crítica": "critical", "critica": "critical", "alta": "high", "média": "medium",
             "media": "medium", "baixa": "low"}

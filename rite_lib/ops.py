@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from . import frontmatter, gitutil, markdown, state, views
-from .config import FIX_STATUSES, NO_COMMIT, SEVERITIES, TASK_STATUSES
+from .config import CLOSED_FIX_STATUSES, FIX_STATUSES, NO_COMMIT, SEVERITIES, TASK_STATUSES
 from .guard import glob_regex
 from .markdown import append_to_section
 from .model import Cycle, Item, Project, RiteError, display, make_link, resolve_link, seq_value
@@ -82,7 +82,7 @@ def timing(item: Item, status: str, at: str) -> dict:
             updates["started_at"] = at
         if f.get("active_s") is None:
             updates["active_s"] = 0
-    if status in ("done", "stale") and (f.get("active_since") or f.get("started_at")):
+    if status in CLOSED_FIX_STATUSES and (f.get("active_since") or f.get("started_at")):
         updates["finished_at"] = at
     return updates
 
@@ -386,7 +386,7 @@ def set_fields(project: Project, cycle: Cycle, item: Item, updates: dict) -> dic
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise RiteError(f"{key} must be a list of strings")
     if "depends_on" in updates:
-        if item.status in ("done", "stale"):
+        if item.status in CLOSED_FIX_STATUSES:
             raise RiteError(f"{item.id} is {item.status}: its dependencies were the order it ran in")
         _check_depends(cycle, item, updates["depends_on"])
     _write_item(item, updates, None, [])
@@ -540,10 +540,10 @@ def mark(project: Project, cycle: Cycle, item: Item, status: str, *, reason: str
     """Set a status `close` and `mark-stale` do not. A blocked task waits on another task, which Rite
     re-evaluates by itself; a blocked fix waits on the environment, which Rite does not know — so it
     names the command that passes once the environment is there, and `reproduce` runs it."""
-    allowed = [s for s in (TASK_STATUSES if item.kind == "task" else FIX_STATUSES) if s not in ("done", "stale")]
+    allowed = [s for s in (TASK_STATUSES if item.kind == "task" else FIX_STATUSES) if s not in CLOSED_FIX_STATUSES]
     if status not in allowed:
         raise RiteError(f"mark accepts {allowed} for a {item.kind}; use 'close' for done"
-                        + (" and 'mark-stale' for stale" if item.kind == "fix" else ""))
+                        + (", 'mark-stale' for stale and 'defer' for deferred" if item.kind == "fix" else ""))
     unblocked_by = unblocked_by.strip()
     blocked_fix = item.kind == "fix" and status == "blocked"
     if unblocked_by and not blocked_fix:
@@ -558,6 +558,8 @@ def mark(project: Project, cycle: Cycle, item: Item, status: str, *, reason: str
         updates["unblocked_by"] = unblocked_by
     elif item.kind == "fix" and item.fields.get("unblocked_by") is not None:
         updates["unblocked_by"] = None  # leaving the block: its exit test goes with it
+    if item.status == "deferred":  # reopened: the decision stays in the log, its date goes
+        updates["done_on"] = None
     today = dt.date.today().isoformat()
     log = f"- **{status}** ({today})" + (f": {reason}" if reason else "")
     if blocked_fix:
@@ -621,6 +623,31 @@ def mark_stale(project: Project, cycle: Cycle, item: Item, *, reason: str, commi
                 f"- **Stale** ({today}) at `{head}`: {reason}", project.section_titles("execution_log"))
     result = _finish(project, cycle, [item.path], bookkeeping_message(project, "stale", item.id, cycle=cycle), commit)
     return {"id": item.id, "status": "stale", **result}
+
+
+def defer(project: Project, cycle: Cycle, item: Item, *, reason: str, tracked_in: str = "",
+          commit: bool = True) -> dict:
+    """Close a fix that is real and still there, left out of the cycle by the user's decision.
+
+    Neither done (nothing was fixed) nor stale (the symptom was just measured): the decision is the
+    history, so it needs its reason, and `tracked_in` says where the problem lives on. No commit is
+    borrowed. Unlike stale, a blocked fix can be deferred: a decision measures nothing."""
+    if item.kind != "fix":
+        raise RiteError("defer applies to fixes; a task left out is 'rite mark <TASK> skipped'")
+    if item.status not in ("pending", "in-progress", "blocked"):
+        raise RiteError(f"{item.id} has status {item.status!r}; defer closes an open fix")
+    if not reason.strip():
+        raise RiteError("defer needs --reason: who decided, and why the problem is out of this cycle")
+    tracked_in = tracked_in.strip()
+    today = dt.date.today().isoformat()
+    updates = {"status": "deferred", "done_on": today, "done_commit": None, "tracked_in": tracked_in or None,
+               **timing(item, "deferred", now())}
+    if item.fields.get("unblocked_by") is not None:
+        updates["unblocked_by"] = None
+    log = f"- **Deferred** ({today}): {reason.strip()}" + (f" — tracked in {tracked_in}" if tracked_in else "")
+    _write_item(item, updates, log, project.section_titles("execution_log"))
+    result = _finish(project, cycle, [item.path], bookkeeping_message(project, "defer", item.id, cycle=cycle), commit)
+    return {"id": item.id, "status": "deferred", "tracked_in": tracked_in or None, **result}
 
 
 DELETABLE = ("pending", "blocked", "skipped")

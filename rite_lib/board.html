@@ -190,14 +190,15 @@
   }
 
   const STATUS = { done: 'text-bg-success', 'in-progress': 'text-bg-primary', blocked: 'text-bg-danger',
-                   pending: 'text-bg-secondary', skipped: 'text-bg-light', stale: 'text-bg-light' };
+                   pending: 'text-bg-secondary', skipped: 'text-bg-light', stale: 'text-bg-light',
+                   deferred: 'text-bg-warning' };
   const SEVERITY = { critical: 'text-bg-danger', high: 'text-bg-warning', medium: 'text-bg-info', low: 'text-bg-secondary' };
   // a task's place in review, derived by the server (render_md.review_status)
   const REVIEW = { awaiting: 'text-bg-secondary', 'in review': 'text-bg-primary', changes: 'text-bg-warning',
                    approved: 'text-bg-success' };
 
   // --- filters -------------------------------------------------------------
-  const STATUS_ORDER = ['pending', 'in-progress', 'blocked', 'done', 'skipped', 'stale'];
+  const STATUS_ORDER = ['pending', 'in-progress', 'blocked', 'done', 'skipped', 'stale', 'deferred'];
   const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'];
   const REVIEW_ORDER = ['awaiting', 'in review', 'changes', 'approved'];
   const FIELDS = {
