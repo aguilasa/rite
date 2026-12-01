@@ -11,6 +11,7 @@
 <style>
   [v-cloak] { display: none; }
   tr.item-row { cursor: pointer; }
+  th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
   .filter-label { min-width: 6.5rem; }
   tr.flash > * { animation: flash 2s ease-out; }
   @keyframes flash { from { background-color: var(--bs-warning-bg-subtle); } to { background-color: transparent; } }
@@ -112,7 +113,7 @@
 
       <div class="table-responsive" v-if="route.tab === 'tasks'">
         <table class="table table-sm table-hover align-middle">
-          <thead><tr><th>ID</th><th>Title</th><th>Phase</th><th>Type</th><th>Depends on</th><th>Status</th><th>Done on</th><th>Review</th><th>Reviewed on</th></tr></thead>
+          <thead><tr><th class="sortable" @click="sortBy('id')">ID {{ sortMark('id') }}</th><th>Title</th><th class="sortable" @click="sortBy('phase')">Phase {{ sortMark('phase') }}</th><th>Type</th><th>Depends on</th><th>Status</th><th>Done on</th><th>Review</th><th>Reviewed on</th></tr></thead>
           <tbody>
             <tr v-for="t in rows" :key="t.id" class="item-row" :class="{ flash: flashing.has(t.id) }" @click="openItem(t.id)">
               <td class="text-nowrap"><a :href="itemHref(t.id)" target="_blank" rel="noopener" @click.stop>{{ t.id }}</a></td>
@@ -132,7 +133,7 @@
 
       <div class="table-responsive" v-else>
         <table class="table table-sm table-hover align-middle">
-          <thead><tr><th>ID</th><th>Title</th><th>Origin</th><th>Severity</th><th>Status</th><th>Done on</th></tr></thead>
+          <thead><tr><th class="sortable" @click="sortBy('id')">ID {{ sortMark('id') }}</th><th>Title</th><th class="sortable" @click="sortBy('origin')">Origin {{ sortMark('origin') }}</th><th>Severity</th><th>Status</th><th>Done on</th></tr></thead>
           <tbody>
             <tr v-for="f in rows" :key="f.id" class="item-row" :class="{ flash: flashing.has(f.id) }" @click="openItem(f.id)">
               <td class="text-nowrap"><a :href="itemHref(f.id)" target="_blank" rel="noopener" @click.stop>{{ f.id }}</a></td>
@@ -275,6 +276,28 @@
     return filters;
   }
 
+  // rows: tasks by phase then ID, fixes by origin then ID, ascending. A click on one of those headers
+  // makes it the first key (ascending), or flips its direction when it already is; the other key
+  // follows in ascending order. Numbers inside a value compare as numbers (TASK-2 before TASK-10).
+  const SORT_KEYS = { tasks: ['phase', 'id'], fixes: ['origin', 'id'] };
+  const COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  function compareCells(a, b) {
+    const empty = (v) => v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length);
+    if (empty(a) || empty(b)) return empty(a) - empty(b);  // '—' last, whatever the direction
+    return COLLATOR.compare(Array.isArray(a) ? a.join(', ') : String(a), Array.isArray(b) ? b.join(', ') : String(b));
+  }
+  function sortRows(rows, sort, tab) {
+    const keys = [sort.key, ...SORT_KEYS[tab].filter(k => k !== sort.key)];
+    return [...rows].sort((x, y) => {
+      for (const [i, k] of keys.entries()) {
+        const c = compareCells(x[k], y[k]);
+        const blank = [x[k], y[k]].some(v => v === null || v === undefined || v === '');
+        if (c) return i === 0 && sort.dir === 'desc' && !blank ? -c : c;
+      }
+      return 0;
+    });
+  }
+
   Vue.createApp({
     data() {
       const route = parseHash();
@@ -284,12 +307,16 @@
         filters[route.tab] = fromParams(route.tab, route.params);
         showFilters[route.tab] = FIELDS[route.tab].some(f => isActive(f, filters[route.tab][f.key]));
       }
+      const sort = { tasks: { key: 'phase', dir: 'asc' }, fixes: { key: 'origin', dir: 'asc' } };
       return { route, conn: 'connecting', error: '', cycles: null, cycle: null, item: null,
-               flashing: new Set(), filters, showFilters, FIELDS, HAS_LABEL };
+               flashing: new Set(), filters, showFilters, sort, FIELDS, HAS_LABEL };
     },
     computed: {
       current() { return this.filters[this.route.tab]; },
-      rows() { return this.cycle ? this.filtered(this.route.tab) : []; },
+      rows() {
+        const tab = this.route.tab;
+        return this.cycle ? sortRows(this.filtered(tab), this.sort[tab], tab) : [];
+      },
       // the values each field of the active tab takes, counted over all its rows — so a chip does not
       // vanish when filtered out; a selected value no row has any more stays, with 0
       facets() {
@@ -322,6 +349,15 @@
         return '#/cycle/' + encodeURIComponent(folder) + (query ? '?' + query : '');
       },
       filtered(tab) { return this.cycle[tab].filter(row => matches(row, tab, this.filters[tab])); },
+      sortBy(key) {
+        const s = this.sort[this.route.tab];
+        if (s.key === key) s.dir = s.dir === 'asc' ? 'desc' : 'asc';
+        else Object.assign(s, { key, dir: 'asc' });
+      },
+      sortMark(key) {
+        const s = this.sort[this.route.tab];
+        return s.key === key ? (s.dir === 'asc' ? '▲' : '▼') : '';
+      },
       activeCount(tab) { return FIELDS[tab].filter(f => isActive(f, this.filters[tab][f.key])).length; },
       toggle(key, v) {
         const sel = this.current[key];

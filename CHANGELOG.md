@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **The board sorts its tables**: tasks by phase, then ID; fixes by origin, then ID, ascending, with
+  numbers compared as numbers (`TASK-2` before `TASK-10`). A click on the Phase / ID or Origin / ID
+  header sorts by that column, and a second click flips its direction.
+
 ## [0.36.0] — 2026-11-30
 
 ### Added
