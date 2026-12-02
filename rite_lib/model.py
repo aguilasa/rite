@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -104,12 +105,39 @@ class Cycle:
 
     @property
     def tasks(self) -> list[Item]:
-        """Tasks in execution order: IDs listed in the progress file's `order:` first, in that order;
-        the rest by number. Why a list: a task split late gets a new, higher ID but must run before
-        tasks numbered below it, and renumbering would break every link to them."""
+        """Tasks in execution order: IDs listed in the progress file's `order:` first, in that order,
+        the rest by number — and never a task before one it depends on. Why a list: a task split late
+        gets a new, higher ID but must run before tasks numbered below it, and renumbering would break
+        every link to them. Why the dependencies too: a task added late that others depend on runs
+        before them even when nobody listed it in `order`.
+
+        A stable topological sort: of the tasks whose dependencies are placed, the first by that
+        priority goes next. A dependency loop (`check` reports it) is placed by priority alone."""
         pos = {item_id: k for k, item_id in enumerate(self.order)}
-        return sorted((i for i in self.items if i.kind == "task"),
-                      key=lambda i: (0, pos[i.id], 0) if i.id in pos else (1, i.n, 0))
+        tasks = [i for i in self.items if i.kind == "task"]
+        prio = {t.id: ((0, pos[t.id]) if t.id in pos else (1, t.n), t.id) for t in tasks}
+        ids = set(prio)
+        waits = {t.id: {d for d in t.depends_on if d in ids and d != t.id} for t in tasks}
+        by_id = {t.id: t for t in tasks}
+        out: list[Item] = []
+        ready = [prio[i] for i, w in waits.items() if not w]
+        heapq.heapify(ready)
+        left = dict(waits)
+        while left:
+            if not ready:  # a loop: release the first waiting task by priority
+                heapq.heappush(ready, min(prio[i] for i in left))
+            key = heapq.heappop(ready)
+            tid = key[1]
+            if tid not in left:
+                continue
+            del left[tid]
+            out.append(by_id[tid])
+            for other, w in left.items():
+                if tid in w:
+                    w.discard(tid)
+                    if not w:
+                        heapq.heappush(ready, prio[other])
+        return out
 
     @property
     def order(self) -> list[str]:
@@ -422,10 +450,10 @@ class Project:
         m = self.naming.match_file(kind, str(entry.get("file") or ""))
         return int(m.group("n")) if m else 0
 
-    def execution_key(self, order: list[str]):
-        """Sort key of task entries: the IDs `order:` lists first, in that order; the rest by number.
-        The same rule as `Cycle.tasks`, applied to the JSON array so it reads in execution order."""
-        pos = {item_id: k for k, item_id in enumerate(order)}
+    def execution_key(self, cycle: "Cycle"):
+        """Sort key of task entries: their place in `Cycle.tasks` (`order:`, then the number, never
+        before a dependency), applied to the JSON array so it reads in execution order."""
+        pos = {t.id: k for k, t in enumerate(cycle.tasks)}
 
         def key(entry: dict):
             item_id = entry.get("id")

@@ -101,8 +101,11 @@ comes from its `progress_state` file. `pitfalls` points the cycle at another fil
 
 **Execution order.** Tasks run in ID order unless the cycle's `order` lists task IDs that
 come first, in that order; unlisted tasks follow by number. It is how a task split late (new, higher
-ID) runs before tasks numbered below it without renumbering them and breaking their links. Selection
-(`next`, `batch-plan`) and the generated table both follow it; `check` rejects unknown or repeated IDs.
+ID) runs before tasks numbered below it without renumbering them and breaking their links. Over
+both, `depends_on` wins: a task never comes before one it depends on, so a task added late that others
+depend on moves ahead of them without being listed (`check` warns when `order` asks the opposite).
+Selection (`next`, `batch-plan`), the generated table and the board all follow it; `check` rejects
+unknown or repeated IDs.
 
 ```sh
 rite set-cycle --cycle looks --order LOOKS-TASK-31,LOOKS-TASK-36,LOOKS-TASK-37,LOOKS-TASK-32

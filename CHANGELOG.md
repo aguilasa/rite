@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Execution order respects `depends_on`**: a task added late that others depend on ran, in every
+  list, after them — the order was the cycle's `order`, then the number, and dependencies played no
+  part. Tasks are now in a stable topological order: `order`, then the number, but never before a
+  task they depend on. Selection, the progress view, `phase` and the board follow it, and `check`
+  warns when `order` asks the opposite. A cycle whose tasks move reads "out of sync" in `check` once:
+  `rite sync` puts its `progress.json` in the new order.
+
 ## [0.37.1] — 2026-12-02
 
 ### Changed

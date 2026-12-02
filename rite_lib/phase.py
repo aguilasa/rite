@@ -17,7 +17,7 @@ LOG_LINES = 40  # per task: enough for the closing notes, not a whole transcript
 
 
 def phases(cycle: Cycle) -> list[str]:
-    """The cycle's phases in the order their first task appears (tasks come in ID order)."""
+    """The cycle's phases in the order their first task appears (tasks come in execution order)."""
     seen: list[str] = []
     for t in cycle.tasks:
         ph = str(t.fields.get("phase"))

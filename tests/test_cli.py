@@ -268,6 +268,25 @@ class LoopTest(FixtureCase):
                          ["ALP-TASK-04", "ALP-TASK-02"])
         self.assertEqual(self.check_errors("--all"), [])
 
+    def test_a_late_task_others_depend_on_runs_before_them_without_order(self):
+        # 04 is added after 02 and 03 were planned; 02 comes to depend on it. No `order` is written.
+        self.js("new-task", "--cycle", "alpha", "--title", "Late", "--type", "feature", "--phase", "1",
+                "--source-of-truth", "/docs/plans/PLAN-alpha.md#1", "--depends-on", "ALP-TASK-01")
+        self.ok("set", "ALP-TASK-02", "--depends-on", "ALP-TASK-01,ALP-TASK-04")
+        state = json.loads((self.root / "docs/rite/cycles/alpha/progress.json").read_text(encoding="utf-8"))
+        self.assertEqual([t["id"] for t in state["tasks"]], ["ALP-TASK-01", "ALP-TASK-04", "ALP-TASK-02", "ALP-TASK-03"])
+        table = (self.root / "docs/rite/cycles/alpha/progress.md").read_text(encoding="utf-8")
+        self.assertLess(table.index("[ALP-TASK-04]"), table.index("[ALP-TASK-02]"))
+        self.assertEqual(self.check_errors("--all"), [])
+
+    def test_order_against_a_dependency_warns_and_the_dependency_wins(self):
+        self.ok("set-cycle", "--cycle", "alpha", "--order", "ALP-TASK-02,ALP-TASK-01")
+        state = json.loads((self.root / "docs/rite/cycles/alpha/progress.json").read_text(encoding="utf-8"))
+        self.assertEqual([t["id"] for t in state["tasks"]], ["ALP-TASK-01", "ALP-TASK-02", "ALP-TASK-03"])
+        _, out, _ = self.fx.rite("check", "--json", "--all")
+        warns = [f["message"] for f in json.loads(out)["findings"] if f["level"] == "warn"]
+        self.assertTrue(any("lists ALP-TASK-02 before ALP-TASK-01" in w for w in warns), warns)
+
     def test_order_with_an_unknown_id_is_red(self):
         progress = self.root / "docs/rite/cycles/alpha/progress.md"
         set_fields(progress, {"order": ["ALP-TASK-02", "ALP-TASK-09", "ALP-TASK-02"]})

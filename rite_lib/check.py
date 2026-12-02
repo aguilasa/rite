@@ -259,6 +259,13 @@ class Checker:
             elif item_id not in task_ids:
                 self.err(meta, f"'order' lists {item_id}, which is not a task of this cycle")
             seen_order.add(item_id)
+        # `order` asks for an order the dependencies refuse: the dependency wins, say so
+        at = {item_id: k for k, item_id in enumerate(cycle.order)}
+        for t in cycle.tasks:
+            for dep in t.depends_on:
+                if t.id in at and dep in at and at[dep] > at[t.id]:
+                    self.warn(meta, f"'order' lists {t.id} before {dep}, which it depends on: "
+                              f"{dep} runs first")
         for path in views.out_of_sync(self.p, cycle):
             self.err(path, "generated view out of sync with the JSON state (run: rite.py sync)")
         index = cycle.by_id()

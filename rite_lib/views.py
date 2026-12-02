@@ -26,7 +26,7 @@ def _opts(project: Project) -> dict:
 def unordered(project: Project, cycle: Cycle) -> list[Path]:
     """State files whose item array is not in execution order (rows would render out of order)."""
     out = []
-    for path, kind, key in ((cycle.progress_state_path, "task", project.execution_key(cycle.order)),
+    for path, kind, key in ((cycle.progress_state_path, "task", project.execution_key(cycle)),
                             (cycle.fixes_state_path, "fix", lambda e: project.entry_n("fix", e))):
         entries = [i.fields | {"file": i.file} for i in cycle.items if i.kind == kind]
         if [e.get("id") for e in entries] != [e.get("id") for e in sorted(entries, key=key)]:
@@ -47,7 +47,7 @@ def sync(project: Project, cycle: Cycle) -> list[Path]:
     """Put the JSON arrays in execution order, then rewrite only the generated regions. Idempotent.
     Returns files that changed."""
     changed = []
-    if state.reorder(cycle.progress_state_path, "task", project.execution_key(cycle.order)):
+    if state.reorder(cycle.progress_state_path, "task", project.execution_key(cycle)):
         changed.append(cycle.progress_state_path)
     if state.reorder(cycle.fixes_state_path, "fix", lambda e: project.entry_n("fix", e)):
         changed.append(cycle.fixes_state_path)

@@ -46,7 +46,7 @@ def next_task(cycle: Cycle) -> Pick:
             continue
         missing = unmet_deps(t, index)
         if not missing:
-            return Pick(t, "first pending task (in ID order) whose depends_on are satisfied")
+            return Pick(t, "first pending task (in execution order) whose depends_on are satisfied")
         blocked[t.id] = missing
     if blocked:
         first = next(iter(blocked))
