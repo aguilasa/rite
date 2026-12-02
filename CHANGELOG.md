@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **The board's Tasks tab orders a phase as it runs**: sorted by phase, tasks follow the execution
+  order — the cycle's `order`, then the number — instead of their ID, so a task split late shows
+  where it runs; phases follow the order rite runs them in, text phases included. The arrow flips
+  the phases only.
+
 ## [0.37.0] — 2026-12-01
 
 ### Changed

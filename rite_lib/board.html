@@ -276,22 +276,31 @@
     return filters;
   }
 
-  // rows: tasks by phase then ID, fixes by origin then ID, ascending. A click on one of those headers
-  // makes it the first key (ascending), or flips its direction when it already is; the other key
-  // follows in ascending order. Numbers inside a value compare as numbers (TASK-2 before TASK-10).
-  const SORT_KEYS = { tasks: ['phase', 'id'], fixes: ['origin', 'id'] };
+  // rows: tasks by phase — in the order the phases run — then by the order the tasks run (`exec`);
+  // fixes by origin then ID, ascending. A click on a sortable header makes it the first key
+  // (ascending), or flips its direction when it already is; only that key flips, the rest follow
+  // ascending, so a phase always reads as it runs. Numbers inside a value compare as numbers.
+  const SORT_KEYS = { tasks: { phase: ['phase', 'exec'], id: ['id', 'phase', 'exec'] },
+                      fixes: { origin: ['origin', 'id'], id: ['id', 'origin'] } };
   const COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
   function compareCells(a, b) {
     const empty = (v) => v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length);
     if (empty(a) || empty(b)) return empty(a) - empty(b);  // '—' last, whatever the direction
     return COLLATOR.compare(Array.isArray(a) ? a.join(', ') : String(a), Array.isArray(b) ? b.join(', ') : String(b));
   }
-  function sortRows(rows, sort, tab) {
-    const keys = [sort.key, ...SORT_KEYS[tab].filter(k => k !== sort.key)];
+  function sortRows(rows, sort, tab, phases) {
+    const keys = SORT_KEYS[tab][sort.key];
+    // a phase sorts by its place among the cycle's phases; one the cycle does not list goes last
+    const get = (row, k) => {
+      if (tab !== 'tasks' || k !== 'phase') return row[k];
+      const at = row.phase === null || row.phase === undefined ? -1 : (phases || []).indexOf(String(row.phase));
+      return at === -1 ? null : at;
+    };
     return [...rows].sort((x, y) => {
       for (const [i, k] of keys.entries()) {
-        const c = compareCells(x[k], y[k]);
-        const blank = [x[k], y[k]].some(v => v === null || v === undefined || v === '');
+        const a = get(x, k), b = get(y, k);
+        const c = compareCells(a, b);
+        const blank = [a, b].some(v => v === null || v === undefined || v === '');
         if (c) return i === 0 && sort.dir === 'desc' && !blank ? -c : c;
       }
       return 0;
@@ -315,7 +324,7 @@
       current() { return this.filters[this.route.tab]; },
       rows() {
         const tab = this.route.tab;
-        return this.cycle ? sortRows(this.filtered(tab), this.sort[tab], tab) : [];
+        return this.cycle ? sortRows(this.filtered(tab), this.sort[tab], tab, this.cycle.phases) : [];
       },
       // the values each field of the active tab takes, counted over all its rows — so a chip does not
       // vanish when filtered out; a selected value no row has any more stays, with 0

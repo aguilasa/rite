@@ -103,11 +103,25 @@ class BoardTest(unittest.TestCase):
         self.fx.rite("new-fix", "--cycle", "alpha", "--origin", "ALP-TASK-01", "--title", "Broken", "--severity", "high")
         data = self.get("/api/cycle?folder=docs/rite/cycles/alpha")
         self.assertEqual([t["id"] for t in data["tasks"]], ["ALP-TASK-01", "ALP-TASK-02", "ALP-TASK-03"])
-        self.assertEqual(list(data["tasks"][0]), list(board.TASK_COLUMNS))
+        self.assertEqual(list(data["tasks"][0]), [*board.TASK_COLUMNS, "exec"])
         self.assertEqual(data["tasks"][1]["depends_on"], ["ALP-TASK-01"])
         self.assertIsNone(data["tasks"][0]["review"])  # pending: nothing to review yet
         self.assertEqual(list(data["fixes"][0]), list(board.FIX_COLUMNS))
         self.assertEqual((data["fixes"][0]["origin"], data["fixes"][0]["severity"]), ("ALP-TASK-01", "high"))
+
+    def test_tasks_carry_their_execution_order_and_the_cycle_its_phases(self):
+        # a task split late: a higher ID that runs first in its phase
+        code, out, err = self.fx.rite("new-task", "--cycle", "alpha", "--title", "Split late", "--type", "feature",
+                                      "--phase", "1", "--source-of-truth", "/docs/plans/P.md#1", "--json")
+        self.assertEqual(code, 0, err)
+        late = json.loads(out)["id"]
+        code, _, err = self.fx.rite("set-cycle", "--cycle", "alpha", "--order",
+                                    f"{late},ALP-TASK-01,ALP-TASK-02,ALP-TASK-03")
+        self.assertEqual(code, 0, err)
+        data = self.get("/api/cycle?folder=docs/rite/cycles/alpha")
+        self.assertEqual([(t["id"], t["exec"]) for t in data["tasks"]],
+                         [(late, 0), ("ALP-TASK-01", 1), ("ALP-TASK-02", 2), ("ALP-TASK-03", 3)])
+        self.assertEqual(data["phases"], ["1", "2"])
 
     def test_item_markdown(self):
         data = self.get("/api/item?folder=docs/rite/cycles/alpha&id=ALP-TASK-02")
