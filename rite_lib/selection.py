@@ -107,15 +107,42 @@ def next_fix(cycle: Cycle) -> Pick:
     return Pick(None, "no open fix")
 
 
+def root_of(item: Item, index: dict[str, Item]) -> tuple[Item | None, int]:
+    """(the task an item goes back to, how many fixes deep it is): a task is its own root at depth 0, a
+    fix on a task is 1 deep, a fix on that fix 2. No root: an origin that is missing or loops."""
+    depth, seen = 0, set()
+    while item is not None and item.kind == "fix":
+        if item.id in seen:
+            return None, depth
+        seen.add(item.id)
+        depth += 1
+        item = index.get(str(item.fields.get("origin")))
+    return (item, depth) if item is not None and item.kind == "task" else (None, depth)
+
+
 def phase_of(item: Item, index: dict[str, Item]) -> str | None:
     """The phase an item belongs to: a task's own, a fix's through its origin chain (None: no root task)."""
-    seen: set[str] = set()
-    while item is not None and item.kind == "fix" and item.id not in seen:
-        seen.add(item.id)
-        item = index.get(str(item.fields.get("origin")))
-    if item is None or item.kind != "task" or item.fields.get("phase") is None:
+    root, _ = root_of(item, index)
+    if root is None or root.fields.get("phase") is None:
         return None
-    return str(item.fields.get("phase"))
+    return str(root.fields.get("phase"))
+
+
+def fix_load(cycle: Cycle) -> dict[str, dict]:
+    """Per task that has fixes still open: how many fixes went back to it (`total`), how many are open,
+    and how deep the chain of fixes on fixes got (`depth`). A task whose repairs keep needing repair
+    shows here before anyone counts by hand."""
+    index = cycle.by_id()
+    load: dict[str, dict] = {}
+    for f in cycle.fixes:
+        root, depth = root_of(f, index)
+        if root is None:
+            continue
+        entry = load.setdefault(root.id, {"total": 0, "open": 0, "depth": 0})
+        entry["total"] += 1
+        entry["open"] += f.status in OPEN_FIX_STATUSES
+        entry["depth"] = max(entry["depth"], depth)
+    return {task: entry for task, entry in load.items() if entry["open"]}
 
 
 def _age(date_value, today: dt.date) -> int | None:
@@ -183,6 +210,7 @@ def summary(cycle: Cycle, *, review_age_days: int, today: dt.date | None = None)
         "blocked_fixes": waiting,
         # closed, but a problem still there: where each one is tracked
         "deferred_fixes": {f.id: f.fields.get("tracked_in") for f in cycle.fixes if f.status == "deferred"},
+        "fix_load": fix_load(cycle),  # tasks with open fixes: total, open, depth of fixes on fixes
         "open_decisions": asked,  # questions queued for the user (`rite decision list`)
         "next_task": task_pick,
         "next_review": review_pick,

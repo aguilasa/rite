@@ -44,6 +44,23 @@ class SuggestionTest(unittest.TestCase):
         s = self.suggestion()
         self.assertEqual((s["command"], s["id"], s["phase"], s["args"]), ("fix", second, "1", ["alpha"]))
 
+    def test_fix_load_counts_per_root_task_only_while_fixes_are_open(self):
+        self.close("ALP-TASK-01")
+        new = lambda origin: self.js("new-fix", "--cycle", "alpha", "--origin", origin, "--title", "t",  # noqa: E731
+                                     "--severity", "low")["id"]
+        first = new("ALP-TASK-01")
+        second = new(first)
+        third = new(second)
+        status = next(c for c in self.js("status", "--all")["cycles"] if c["cycle"] == "alpha")
+        self.assertEqual(status["fix_load"], {"ALP-TASK-01": {"total": 3, "open": 3, "depth": 3}})
+        for fix in (first, second):
+            self.assertEqual(self.fx.rite("mark-stale", fix, "--reason", "gone", "--no-commit")[0], 0)
+        status = next(c for c in self.js("status", "--all")["cycles"] if c["cycle"] == "alpha")
+        self.assertEqual(status["fix_load"], {"ALP-TASK-01": {"total": 3, "open": 1, "depth": 3}})
+        self.assertEqual(self.fx.rite("mark-stale", third, "--reason", "gone", "--no-commit")[0], 0)
+        status = next(c for c in self.js("status", "--all")["cycles"] if c["cycle"] == "alpha")
+        self.assertEqual(status["fix_load"], {})
+
     def test_review_names_the_first_task_of_the_queue(self):
         for item_id in ("ALP-TASK-01", "ALP-TASK-02", "ALP-TASK-03"):
             self.close(item_id)

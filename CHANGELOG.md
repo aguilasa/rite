@@ -10,6 +10,9 @@ All notable changes to this project are documented here. Versions follow [SemVer
   `suggestion` carries `id` (the item the command acts on, or null), `phase` (that item's; a fix's
   is its root task's) and `args` (what the `/rite:` command takes: the cycle, or the blocked task to
   re-check). A program driving a cycle no longer reads the blocked task out of the reason's text.
+- **`rite status --json` counts the repairs a task keeps needing**: `fix_load` gives, per task with
+  fixes still open, how many fixes go back to it (`total`), how many are `open`, and the `depth` of
+  fixes opened on fixes. A repair that keeps needing repair shows as a number.
 - **Decision queue**: a question only the user answers no longer has to stop a run that has nobody to
   ask. `rite decision new` queues it in the cycle's `decisions.json` with its options and the
   recommended one, and with `--block` marks the item it is about `blocked` until the answer; `rite
