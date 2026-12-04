@@ -27,6 +27,10 @@ All notable changes to this project are documented here. Versions follow [SemVer
 - **A lock left by a crashed `rite` no longer stops every later command**: the lock on a state file
   records the PID that holds it, and one whose process is gone is cleared instead of timing out with
   "delete it" (Linux and macOS; elsewhere the message stands).
+- **`rite close` / `finish` can be run again after its bookkeeping commit failed**: the state was
+  written before the commit, so a held index lock or a refusing hook left the item `done` with
+  uncommitted files, and closing again was refused. The same close — same work commit — now commits
+  what was left (`resumed: true`).
 
 ## [0.37.2] — 2026-12-02
 

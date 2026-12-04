@@ -80,6 +80,13 @@ def commit_paths(root: Path, paths: list[Path], message: str) -> str:
     return short(root, "HEAD")
 
 
+def dirty(root: Path, paths: list[Path]) -> list[str]:
+    """The paths among ``paths`` that differ from HEAD (changed, staged or untracked)."""
+    rel = [str(p.relative_to(root)) if p.is_absolute() else str(p) for p in paths]
+    out = run(root, "status", "--porcelain", "--untracked-files=all", "--", *rel)
+    return [line[3:] for line in out.splitlines() if line.strip()]
+
+
 def is_ancestor(root: Path, sha: str, of: str) -> bool:
     proc = subprocess.run(["git", "merge-base", "--is-ancestor", sha, of], cwd=root, capture_output=True)
     return proc.returncode == 0

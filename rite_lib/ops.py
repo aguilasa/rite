@@ -439,6 +439,10 @@ def close(project: Project, cycle: Cycle, item: Item, *, sha: str | None = None,
     With `amend_files` the work commit's paths outside the declared `files` are added to them, in the
     same bookkeeping commit, instead of being reported as outside.
     """
+    if item.status == "done" and commit and not force:
+        resumed = _resume_close(project, cycle, item, sha, no_repo)
+        if resumed:
+            return resumed
     if item.status not in ("pending", "in-progress") and not force:
         raise RiteError(f"{item.id} has status {item.status!r}; only pending/in-progress items can be closed")
     if no_repo:
@@ -493,6 +497,29 @@ def close(project: Project, cycle: Cycle, item: Item, *, sha: str | None = None,
     result = _finish(project, cycle, [item.path], bookkeeping_message(project, "close", item.id, cycle=cycle), commit)
     return {"id": item.id, "repo": project.repo_of(item), "done_on": date, "done_commit": short, "work_subject": subj,
             "outside_files": outside, "amended_files": amended, **result}
+
+
+def _resume_close(project: Project, cycle: Cycle, item: Item, sha: str | None, no_repo: bool) -> dict | None:
+    """Finish a close that wrote the state and then lost its bookkeeping commit (a held index lock, a
+    hook that refused): the item reads done, the files are uncommitted, and closing again was refused.
+    Only the same close is resumed — the work commit asked for is the one already recorded."""
+    if cycle.local or not gitutil.is_repo(project.root):
+        return None
+    recorded = str(item.fields.get("done_commit") or "")
+    if not no_repo:
+        root = project.git_root(item)
+        full = gitutil.resolve(root, sha or "HEAD") if gitutil.is_repo(root) else None
+        if not full or gitutil.short(root, full) != recorded:
+            return None
+    elif recorded != NO_COMMIT:
+        return None
+    paths = [item.path, cycle.progress_state_path, cycle.fixes_state_path, cycle.progress_path, cycle.fixes_path]
+    if not gitutil.dirty(project.root, [p for p in paths if p.exists()]):
+        return None
+    result = _finish(project, cycle, [item.path], bookkeeping_message(project, "close", item.id, cycle=cycle), True)
+    return {"id": item.id, "repo": project.repo_of(item), "done_on": item.fields.get("done_on"),
+            "done_commit": recorded, "work_subject": None, "outside_files": [], "amended_files": [],
+            "resumed": True, **result}
 
 
 def _declared_files(item: Item) -> list[str]:
