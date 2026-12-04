@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
-from . import check as checkmod, gitutil, markdown, ops, selection, views
+from . import check as checkmod, decisions as decisionsmod, gitutil, markdown, ops, selection, views
 from .config import DEFAULTS
 from .model import Cycle, Item, Project, RiteError, display, resolve_link
 from .naming import as_list
@@ -250,6 +250,11 @@ def context(project: Project, *, item_id: str, cycle_name: str | None = None) ->
         if entries:
             parts.append({"name": f"{display(project.root, cycle.pitfalls_path)} (matching entries)",
                           "text": "\n\n".join(entries)})
+
+    asked = decisionsmod.for_item(cycle, item.id)
+    if asked:  # what the user decided about this item, and what still waits on them
+        parts.append({"name": f"{display(project.root, decisionsmod.path_of(cycle))} (decisions on {item.id})",
+                      "text": "\n".join(decisionsmod.render(d) for d in asked)})
 
     budget = int(project.cfg["output"]["context_kb"]) * 1024
     used, cut = 0, []

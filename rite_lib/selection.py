@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass
 
+from . import decisions
 from .config import OPEN_FIX_STATUSES, SEVERITIES
 from .model import Cycle, Item
 
@@ -136,6 +137,7 @@ def summary(cycle: Cycle, *, review_age_days: int, today: dt.date | None = None)
     by_sev = {s: sum(1 for f in fixes if f.fields.get("severity") == s) for s in SEVERITIES}
     urgent = any(f.status != "blocked" and f.fields.get("severity") in ("critical", "high") for f in fixes)
     task_pick, fix_pick, review_pick = next_task(cycle), next_fix(cycle), next_review(cycle)
+    asked = [d["id"] for d in decisions.open_of(cycle)]
 
     # (command, reason, the item the command acts on — None when it works a queue or the cycle)
     if urgent:
@@ -149,6 +151,9 @@ def summary(cycle: Cycle, *, review_age_days: int, today: dt.date | None = None)
         suggestion = ("review", "no task ready; review queue not empty", review_pick.item)
     elif fix_pick.item:
         suggestion = ("fix", "no task ready; open fixes remain", fix_pick.item)
+    elif asked:
+        # nothing left that a command can pick: what remains waits on the user
+        suggestion = ("decide", f"{len(asked)} decision(s) wait for the user ({', '.join(asked)})", None)
     elif not cycle.tasks:
         suggestion = ("plan-to-tasks", "cycle has no tasks", None)
     elif all(t.status in ("done", "skipped") for t in cycle.tasks) and not fixes and not waiting:
@@ -178,6 +183,7 @@ def summary(cycle: Cycle, *, review_age_days: int, today: dt.date | None = None)
         "blocked_fixes": waiting,
         # closed, but a problem still there: where each one is tracked
         "deferred_fixes": {f.id: f.fields.get("tracked_in") for f in cycle.fixes if f.status == "deferred"},
+        "open_decisions": asked,  # questions queued for the user (`rite decision list`)
         "next_task": task_pick,
         "next_review": review_pick,
         "next_fix": fix_pick,

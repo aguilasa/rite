@@ -8,6 +8,8 @@ from pathlib import Path
 
 from .config import Config
 
+DECISIONS_FILE = "decisions.json"  # decisions.FILE, named here so the hook loads no more than it needs
+
 
 @lru_cache(maxsize=512)
 def glob_regex(pattern: str) -> re.Pattern:
@@ -53,7 +55,7 @@ def relative(root: Path, path: Path) -> str | None:
 def _is_state(cfg: Config, rel: str) -> bool:
     """A cycle's JSON state: the state file names under cycles_root (the archive is inside it or not)."""
     name = rel.rsplit("/", 1)[-1]
-    if name not in (cfg["naming"]["progress_state"], cfg["naming"]["fixes_state"]):
+    if name not in (cfg["naming"]["progress_state"], cfg["naming"]["fixes_state"], DECISIONS_FILE):
         return False
     for key in ("cycles_root", "archive_dir"):
         base = relative(cfg.root, cfg.path(key))
@@ -89,7 +91,7 @@ def classify(cfg: Config, path: Path) -> dict:
     if not external and _is_state(cfg, rel):
         verdict.update(blocked=True, kind="state", pattern=Path(rel).name,
                        message=f"rite guard: {rel} is Rite's state; only the CLI writes it (rite set, set-cycle, "
-                               "mark, close, mark-reviewed, mark-stale, rebind) — never edit it by hand.")
+                               "mark, close, mark-reviewed, mark-stale, rebind, decision) — never edit it by hand.")
         return verdict
     pat = matches(rel, guards["read_only"])
     if pat:

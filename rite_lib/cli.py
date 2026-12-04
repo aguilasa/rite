@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, check as checkmod, compose, config, ops, selection, views
+from . import __version__, check as checkmod, compose, config, decisions, ops, selection, views
 from .gitutil import GitError
 from .model import Project, RiteError, display, make_link
 
@@ -416,6 +416,7 @@ def cmd_status(project: Project, args) -> int:
                if s["blocked_fixes"] else "")
             + (f"; deferred: {', '.join(f'{k} ({v or chr(8212)})' for k, v in s['deferred_fixes'].items())}"
                if s["deferred_fixes"] else ""),
+            *([f"  decisions waiting: {', '.join(s['open_decisions'])}"] if s["open_decisions"] else []),
             f"  next task: {s['next_task']['id'] or '— ' + s['next_task']['reason']}",
             f"  next review: {s['next_review']['id'] or '—'}",
             f"  next fix: {s['next_fix']['id'] or '—'}",
@@ -425,6 +426,35 @@ def cmd_status(project: Project, args) -> int:
         texts.append(f"no live cycle under {display(project.root, project.cycles_root)} (run /rite:new-cycle)")
     _emit(args, {"cycles": out, "session_language": project.cfg["project"]["session_language"]},
           "\n\n".join(texts))
+    return EXIT_OK
+
+
+def cmd_decision(project: Project, args) -> int:
+    cycle = project.resolve_cycle(args.cycle)
+    if args.action == "new":
+        res = decisions.new(project, cycle, question=args.question, options=args.option or [],
+                            recommended=args.recommended, item_id=args.item, kind=args.kind or "",
+                            source=args.source or "", context=args.context or "", block=args.block,
+                            commit=not args.no_commit)
+        _emit(args, res, f"asked {res['id']}" + (f" (blocks {res['item']})" if res["blocks"] else "")
+              + (f"; commit {res['commit']}" if res["commit"] else ""))
+        return EXIT_OK
+    if args.action == "answer":
+        res = decisions.answer(project, cycle, args.id, answer=args.answer, note=args.note or "",
+                               commit=not args.no_commit)
+        _emit(args, res, f"decided {res['id']}: {res['answer']}"
+              + (f"; {res['unblocked']} back to pending" if res["unblocked"] else "")
+              + (f"; commit {res['commit']}" if res["commit"] else ""))
+        return EXIT_OK
+    if args.action == "check":
+        d = decisions.find(cycle, args.id)
+        _emit(args, d, decisions.render(d))
+        return EXIT_OK if d.get("status") == "answered" else EXIT_FAIL
+    asked = decisions.load(cycle)
+    shown = asked if args.include_answered else [d for d in asked if d.get("status") == "open"]
+    data = {"cycle": cycle.name, "open": sum(1 for d in asked if d.get("status") == "open"),
+            "total": len(asked), "decisions": shown}
+    _emit(args, data, "\n".join(decisions.render(d) for d in shown) or f"no decision waits in {cycle.name}")
     return EXIT_OK
 
 
@@ -959,6 +989,30 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("status", parents=[common], help="summarise cycles and suggest the next command")
     s.add_argument("--all", action="store_true")
     s.set_defaults(fn=cmd_status)
+
+    s = sub.add_parser("decision", parents=[common],
+                       help="the cycle's decision queue: questions only the user answers")
+    ds = s.add_subparsers(dest="action", required=True, metavar="ACTION")
+    d = ds.add_parser("new", parents=[common], help="queue a question (a run with nobody to ask)")
+    d.add_argument("--question", required=True)
+    d.add_argument("--option", action="append", help="one option; repeat (at least two)")
+    d.add_argument("--recommended", help="the option the asker would take")
+    d.add_argument("--item", help="the task or fix the question is about")
+    d.add_argument("--block", action="store_true", help="mark --item blocked until the answer")
+    d.add_argument("--kind", help="what is being decided: defer, gap, guarded-path, scope, ...")
+    d.add_argument("--context", help="one line the user needs to decide")
+    d.add_argument("--source", help="the command that asks")
+    d.add_argument("--no-commit", action="store_true")
+    d = ds.add_parser("answer", parents=[common], help="record the user's answer; unblocks the item")
+    d.add_argument("id")
+    d.add_argument("--answer", required=True, help="one of the options, or the user's own words")
+    d.add_argument("--note")
+    d.add_argument("--no-commit", action="store_true")
+    d = ds.add_parser("list", parents=[common], help="the decisions that wait (or all of them)")
+    d.add_argument("--include-answered", action="store_true")
+    d = ds.add_parser("check", parents=[common], help="exit 0 once the decision is answered")
+    d.add_argument("id")
+    s.set_defaults(fn=cmd_decision)
 
     s = sub.add_parser("serve", parents=[common],
                        help="read-only board of the cycles in the browser, live (Ctrl+C stops)")

@@ -10,6 +10,14 @@ All notable changes to this project are documented here. Versions follow [SemVer
   `suggestion` carries `id` (the item the command acts on, or null), `phase` (that item's; a fix's
   is its root task's) and `args` (what the `/rite:` command takes: the cycle, or the blocked task to
   re-check). A program driving a cycle no longer reads the blocked task out of the reason's text.
+- **Decision queue**: a question only the user answers no longer has to stop a run that has nobody to
+  ask. `rite decision new` queues it in the cycle's `decisions.json` with its options and the
+  recommended one, and with `--block` marks the item it is about `blocked` until the answer; `rite
+  decision answer` records the answer, puts the item back to `pending` and commits; `rite decision
+  list` and `check` read the queue. `rite status` lists `open_decisions` and suggests the new
+  `/rite:decide`, which asks the whole queue together, once nothing else can be picked. `rite context`
+  carries the decisions about an item, `rite check` validates the file, the guard refuses hand edits
+  of it, and a cycle does not close over an open decision.
 
 ## [0.37.2] — 2026-12-02
 

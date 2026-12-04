@@ -7,7 +7,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import frontmatter, gitutil, markdown, state, views
+from . import decisions, frontmatter, gitutil, markdown, state, views
 from .config import OPEN_FIX_STATUSES
 from .model import Cycle, Project, RiteError, display, make_link, resolve_link
 from .ops import bookkeeping_message, render, repo_file
@@ -211,6 +211,8 @@ def blockers(project: Project, cycle: Cycle) -> list[str]:
                        f"`{f.fields.get('unblocked_by')}` passes")
         elif f.status in OPEN_FIX_STATUSES:
             out.append(f"{f.id} is open ({f.fields.get('severity')})")
+    for d in decisions.open_of(cycle):  # a question left unanswered is work left undecided
+        out.append(f"{d['id']} is not answered (rite decision answer {d['id']})")
     if views.out_of_sync(project, cycle):
         out.append("views out of sync (rite.py sync)")
     return out

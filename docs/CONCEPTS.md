@@ -185,6 +185,22 @@ product = "../../github/product"   # absolute, ~, or relative to this folder
   repository (worse when it tracks them).
 - Evidence and gates run in the product's repository: a path they cite is read from there.
 
+## Decision queue
+
+A command run with nobody to ask cannot stop for a question, and some questions are the user's alone:
+deferring a fix, turning a gap into a task, touching a guarded path. Guessing them is worse than
+waiting. Such a run queues the question instead — `rite decision new`, with its options and the one
+it would take — and, when an item cannot go on without the answer, blocks that item on it. The rest of
+the cycle goes on.
+
+The queue is `decisions.json`, next to the cycle's state and written the same way. `rite status` lists
+what waits and suggests `/rite:decide` once nothing else can be picked; `/rite:decide` asks the queue
+in one go. An answer is recorded once, puts the blocked item back to `pending`, and reaches whoever
+works that item next through `rite context`. A cycle does not close over an unanswered decision.
+
+This is not `[decisions] recommend` ([DECISIONS.md](DECISIONS.md)), which asks at the end of a run that
+has someone to ask.
+
 ## Engineering disciplines
 
 - **Measure, do not read.** Logs and ticked boxes are leads; only commands run now count.

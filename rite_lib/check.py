@@ -8,7 +8,7 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import gitutil, markdown, views
+from . import decisions, gitutil, markdown, views
 from .config import FIX_STATUSES, NO_COMMIT, OPEN_FIX_STATUSES, SEVERITIES, TASK_STATUSES
 from .model import Cycle, Item, Project, RiteError, display, resolve_link
 
@@ -249,6 +249,7 @@ class Checker:
             self.err(cycle.fixes_state_path, "missing (an empty one: {\"schema\": 1, \"fixes\": []})")
         self.check_item_files(cycle)
         self.check_deleted(cycle, meta)
+        self.check_decisions(cycle)
         if self.git:
             self.check_tracking(cycle)
         task_ids = {t.id for t in cycle.tasks}
@@ -281,6 +282,36 @@ class Checker:
             for f in [cycle.progress_path, cycle.fixes_path, *(i.path for i in cycle.items)]:
                 if f.is_file():
                     self.check_links(f)
+
+    def check_decisions(self, cycle: Cycle) -> None:
+        path = decisions.path_of(cycle)
+        try:
+            asked = decisions.load(cycle)
+        except RiteError as exc:
+            self.err(path, str(exc))
+            return
+        index = cycle.by_id()
+        seen: set[str] = set()
+        for d in asked:
+            did = str(d.get("id"))
+            if did in seen:
+                self.err(path, f"duplicate decision {did}")
+            seen.add(did)
+            if d.get("status") not in ("open", "answered"):
+                self.err(path, f"{did}: status {d.get('status')!r}; expected open or answered")
+            if d.get("status") == "answered" and not d.get("answer"):
+                self.err(path, f"{did} is answered without an answer")
+            if d.get("item") and d["item"] not in index:
+                self.err(path, f"{did} is about {d['item']}, which is not an item of this cycle")
+        waited = {str(d.get("item")) for d in asked if d.get("status") == "open" and d.get("blocks")}
+        for d in asked:
+            item = index.get(str(d.get("item")))
+            # answered, and the item it blocked still names it as the cause: nothing will pick it up
+            if (d.get("status") == "answered" and d.get("blocks") and item is not None
+                    and item.status == "blocked" and item.id not in waited
+                    and f"decision check {d.get('id')} " in str(item.fields.get("unblocked_by") or "")):
+                self.warn(path, f"{d.get('id')} is answered but {item.id} is still blocked on it "
+                          f"(rite mark {item.id} pending --reason ...)")
 
     def check_item_files(self, cycle: Cycle) -> None:
         """Every item file is in the JSON, and every JSON entry has its file."""
