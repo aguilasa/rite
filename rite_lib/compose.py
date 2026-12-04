@@ -251,6 +251,16 @@ def context(project: Project, *, item_id: str, cycle_name: str | None = None) ->
             parts.append({"name": f"{display(project.root, cycle.pitfalls_path)} (matching entries)",
                           "text": "\n\n".join(entries)})
 
+    if item.kind == "fix":  # a repair of a repair: what was tried before it, so the same is not tried again
+        index, chain, origin = cycle.by_id(), [], str(item.fields.get("origin") or "")
+        while origin in index and index[origin].kind == "fix" and origin not in {c.id for c in chain}:
+            chain.append(index[origin])
+            origin = str(index[origin].fields.get("origin") or "")
+        if chain:
+            parts.append({"name": f"earlier repairs {item.id} stands on (read their commits before repeating one)",
+                          "text": "\n".join(f"- {f.id} [{f.status}] {f.title} — commit "
+                                            f"{f.fields.get('done_commit') or 'none'} — {display(project.root, f.path)}"
+                                            for f in reversed(chain))})
     asked = decisionsmod.for_item(cycle, item.id)
     if asked:  # what the user decided about this item, and what still waits on them
         parts.append({"name": f"{display(project.root, decisionsmod.path_of(cycle))} (decisions on {item.id})",

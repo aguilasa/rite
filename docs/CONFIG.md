@@ -273,6 +273,15 @@ Statuses and severities are fixed, not configurable:
 | `max_steps` | `40` | steps of one run; `0` runs none |
 | `control` | `true` | after a step closes tasks, run their done criteria at the commit before the work (`rite control`); a criterion that passed there already is listed as worth a look when the run stops |
 | `verify` | `true` | after a step closes fixes, run the Verification of every closed fix of the same task; a red one gets a fix of its own ([RUN.md](RUN.md#repairs-that-did-not-hold)) |
+| `max_minor_rounds` | `1` | a `medium` or `low` fix deeper than this in fixes on fixes is queued for the user: from the second round on, only `critical` and `high` are retried alone; `0`: same limit as the others |
+| `stability_runs` | `3` | a fix just opened has its Evidence run this many times; exit codes that differ make it the user's to decide; `0` or `1`: off |
+| `model_escalate` | `""` | the model of a fix step once an open fix is a repair of a repair |
+| `phase_budget_usd` | `0` | what one phase may cost, past runs included; `0`: no limit |
+| `anomaly_factor` | `4` | a step that costs this many times the median of its kind (three earlier steps needed) stops the run after it; `0`: off |
+| `notify` | `""` | a command run when the run stops, with `RITE_RUN_CYCLE`, `RITE_RUN_STOP`, `RITE_RUN_DETAIL`, `RITE_RUN_COST`, `RITE_RUN_STEPS`, `RITE_RUN_DECISIONS` in its environment |
+| `env_strip` | `true` | a step's environment loses the variables that look like a secret (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`, …), except the session's own (`ANTHROPIC_*`, `CLAUDE_*`) |
+| `env_keep` | `[]` | variables a step keeps whatever their name |
+| `sandbox` | `false` | start a step with Claude Code's Bash sandbox on (`--settings`): writes confined to the working folder, no network of its own. Needs `bubblewrap` and `socat` on Linux; not exercised by Rite's own tests against a real session |
 | `max_fix_rounds` | `3` | a fix deeper than this in fixes on fixes is queued for the user instead of retried; `0`: no limit |
 | `step_timeout_s` | `2700` | a step past it is killed and the run stops |
 | `budget_usd` | `0` | the run stops once its steps spent this; `0`: no limit |

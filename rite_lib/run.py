@@ -257,11 +257,22 @@ def next_step(cycle: Cycle, *, gate: str = "human", acked=(), tried=(), only_pha
     return _stop("done", "every phase is finished and reviewed: /rite:close-cycle " + cycle.name)
 
 
-def _limit_rounds(project: Project, cycle: Cycle, limit: int) -> list[dict]:
+def _chain(fix, index: dict) -> str:
+    """The repairs a fix stands on, oldest first, each with the commit that closed it: what was tried."""
+    seen, out = set(), []
+    origin = str(fix.fields.get("origin") or "")
+    while origin in index and index[origin].kind == "fix" and origin not in seen:
+        seen.add(origin)
+        out.append(f"{origin} ({str(index[origin].fields.get('done_commit') or index[origin].status)[:7]})")
+        origin = str(index[origin].fields.get("origin") or "")
+    return ", ".join(reversed(out)) or "none"
+
+
+def _limit_rounds(project: Project, cycle: Cycle, limit: int, minor_limit: int = 0) -> list[dict]:
     """Fixes on fixes past the limit stop being retried: each open one is handed to the user. A repair
     that needs a fourth repair is not converging, and a fifth try costs what the first four did."""
     if limit <= 0:
-        return []
+        limit = 10 ** 6
     index = cycle.by_id()
     asked = decisions.load(cycle)
     made = []
@@ -269,7 +280,9 @@ def _limit_rounds(project: Project, cycle: Cycle, limit: int) -> list[dict]:
         if f.status == "blocked" or f.status not in OPEN_FIX_STATUSES:
             continue
         root, depth = selection.root_of(f, index)
-        if root is None or depth <= limit:
+        minor = f.fields.get("severity") in ("medium", "low")
+        allowed = min(limit, minor_limit) if minor and minor_limit > 0 else limit
+        if root is None or depth <= allowed:
             continue
         if any(d.get("item") == f.id and d.get("kind") == "rounds" for d in asked):
             continue  # asked already: the answer stands, whatever it was
@@ -277,7 +290,8 @@ def _limit_rounds(project: Project, cycle: Cycle, limit: int) -> list[dict]:
             project, cycle, item_id=f.id, block=True, kind="rounds", source="rite run",
             question=f"{f.id} is repair number {depth} on {root.id} and its repairs keep needing repair. Go on?",
             options=[KEEP_TRYING, "Defer the fix", "I will fix it by hand"],
-            context=f"{depth} fixes deep; [run].max_fix_rounds = {limit}"))
+            context=f"{depth} fixes deep ({f.fields.get('severity')}); earlier: {_chain(f, index)}; "
+                    f"[run].max_fix_rounds = {limit}, max_minor_rounds = {minor_limit}"))
         cycle = project.load_cycle(cycle.path, archived=cycle.archived)
     return made
 
@@ -340,6 +354,10 @@ def command_line(project: Project, step: dict, cfg: dict, cycle: Cycle | None = 
     cmd = [str(cfg["claude"]), "-p", step["prompt"], "--output-format", "json",
            "--append-system-prompt", RULES.read_text(encoding="utf-8")]
     model = str(cfg.get(f"model_{kind}") or cfg["model"] or "")
+    if kind == "fix" and cfg["model_escalate"] and cycle is not None:
+        index = cycle.by_id()  # a repair of a repair: the first try's model already failed at it
+        if any(f.status in ("pending", "in-progress") and selection.root_of(f, index)[1] >= 2 for f in cycle.fixes):
+            model = str(cfg["model_escalate"])
     if model:
         cmd += ["--model", model]
     if cfg["skip_permissions"]:
@@ -353,6 +371,9 @@ def command_line(project: Project, step: dict, cfg: dict, cycle: Cycle | None = 
             cmd += ["--allowedTools", *dict.fromkeys(allowed)]
     if float(cfg["step_budget_usd"]) > 0:
         cmd += ["--max-budget-usd", str(cfg["step_budget_usd"])]
+    if cfg["sandbox"]:  # Bash confined by the OS: writes to the working folder, no network of its own
+        cmd += ["--settings", json.dumps({"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True,
+                                                      "allowUnsandboxedCommands": False}})]
     return [*cmd, *map(str, cfg["claude_args"])]
 
 
@@ -383,10 +404,24 @@ def _denied(out: dict) -> list[str]:
     return list(dict.fromkeys(seen))
 
 
+SECRET = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACCESS_KEY")
+OWN = ("ANTHROPIC_", "CLAUDE_", "AWS_BEDROCK", "GOOGLE_APPLICATION", "VERTEX")  # what the session signs in with
+
+
+def step_env(cfg: dict) -> dict:
+    """The environment of a step: the user's, less what looks like a secret the step has no use for.
+    A step runs commands nobody reads first; a token it never sees is one it cannot leak."""
+    if not cfg["env_strip"]:
+        return dict(os.environ)
+    keep = {str(k) for k in cfg["env_keep"]}
+    return {k: v for k, v in os.environ.items()
+            if k in keep or k.startswith(OWN) or not any(word in k.upper() for word in SECRET)}
+
+
 def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None) -> dict:
     cmd = command_line(project, step, cfg, cycle)
     started = time.monotonic()
-    env = {**os.environ, "RITE_RUN": "1", "RITE_HOME": str(ops.PLUGIN_ROOT)}
+    env = {**step_env(cfg), "RITE_RUN": "1", "RITE_HOME": str(ops.PLUGIN_ROOT)}
     try:
         proc = subprocess.run(cmd, cwd=project.root, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", stdin=subprocess.DEVNULL, env=env,
@@ -518,6 +553,138 @@ def guard_regressions(project: Project, cycle: Cycle, closed: list[str]) -> dict
             "undecided": [r["id"] for r in results if r["verdict"] == "undecided"]}
 
 
+# --- evidence that comes and goes ------------------------------------------------------
+def unstable_evidence(project: Project, cycle: Cycle, new: list[str], runs: int) -> list[dict]:
+    """A fix just opened has its Evidence run ``runs`` times. Exits that differ from one run to the next
+    are a symptom nobody can repair against: the fix waits on the user instead of on a worker."""
+    made = []
+    for fix_id in new:
+        seen = []
+        for _ in range(runs):
+            try:
+                got = compose.reproduce(project, fix_id=fix_id, cycle_name=cycle.name)["fixes"][0]
+            except (RiteError, gitutil.GitError, OSError):
+                seen = []
+                break
+            if not got["runnable"] or got["cannot_decide"]:
+                seen = []
+                break
+            seen.append(tuple(r["exit_code"] for r in got["commands"]))
+        if len(set(seen)) < 2:
+            continue
+        cycle = project.load_cycle(cycle.path, archived=cycle.archived)
+        if cycle.by_id()[fix_id].status not in ("pending", "in-progress"):
+            continue
+        made.append(decisions.new(
+            project, cycle, item_id=fix_id, block=True, kind="unstable", source="rite run",
+            question=f"The evidence of {fix_id} does not give the same result twice. Go on?",
+            options=["I will look at it", "Fix it anyway", "Defer the fix"],
+            context=f"exit codes of {runs} runs: " + " / ".join(",".join(map(str, s)) for s in seen)))
+    return made
+
+
+def _stalled(project: Project, cycle: Cycle, before: dict[str, int], strikes: dict[str, int]) -> list[dict]:
+    """A round of fixes must leave each task with fewer open fixes than it found. Two rounds in a row
+    that do not: the open fixes of that task stop being retried and wait on the user."""
+    now = {k: v["open"] for k, v in selection.fix_load(cycle).items()}
+    index, made = cycle.by_id(), []
+    for task, had in before.items():
+        if had and now.get(task, 0) >= had:
+            strikes[task] = strikes.get(task, 0) + 1
+        else:
+            strikes.pop(task, None)
+        if strikes.get(task, 0) < 2:
+            continue
+        asked = decisions.load(cycle)
+        for f in list(cycle.fixes):
+            if f.status not in ("pending", "in-progress") or (selection.root_of(f, index)[0] or f).id != task:
+                continue
+            if any(d.get("item") == f.id and d.get("kind") == "stalled" for d in asked):
+                continue
+            made.append(decisions.new(
+                project, cycle, item_id=f.id, block=True, kind="stalled", source="rite run",
+                question=f"Two rounds of fixes left {task} with as many open fixes as before ({now.get(task)}). "
+                         f"Go on with {f.id}?",
+                options=[KEEP_TRYING, "Defer the fix", "I will fix it by hand"],
+                context=f"open before the round: {had}; after: {now.get(task)}; earlier: {_chain(f, index)}"))
+            cycle = project.load_cycle(cycle.path, archived=cycle.archived)
+        strikes.pop(task, None)
+    return made
+
+
+# --- what a run costs ------------------------------------------------------------------
+# with no history of its own: measured on examples/python-minimal with sonnet, 2026-12-04
+MEASURED_USD = {"execute-phase": 0.40, "execute": 0.30, "review-all": 0.40, "fix-all": 0.20, "review-phase": 0.26}
+
+
+def _history(past: list[dict]) -> dict[str, list[float]]:
+    costs: dict[str, list[float]] = {}
+    for e in past:
+        if e.get("event") == "step" and isinstance(e.get("cost_usd"), (int, float)):
+            costs.setdefault(str(e.get("command")), []).append(float(e["cost_usd"]))
+    return costs
+
+
+def estimate(cycle: Cycle, past: list[dict], only_phase: str | None = None) -> dict:
+    """The steps a run would take if no review found anything (`low`) and if each phase needed one
+    round of fixes (`high`), priced by what steps of each kind cost here before — or, with no history,
+    by a measurement on a small example, which a real repository will exceed."""
+    import statistics
+    costs = _history(past)
+    price = lambda c: statistics.median(costs[c]) if costs.get(c) else MEASURED_USD.get(c, 0.3)  # noqa: E731
+    low: list[str] = []
+    rounds = 0
+    for ph in phasemod.phases(cycle):
+        if only_phase is not None and ph != only_phase:
+            continue
+        tasks, fixes = items_in(cycle, [ph])
+        if any(t.status in ("pending", "in-progress", "blocked") for t in tasks):
+            low += ["execute-phase", "review-all"]
+        elif any(t.status == "done" and t.fields.get("reviewed_on") == "pending" for t in tasks):
+            low.append("review-all")
+        if any(f.status in ("pending", "in-progress") for f in fixes):
+            low.append("fix-all")
+        if not review_file(cycle, ph).is_file():
+            low.append("review-phase")
+            rounds += 1
+    return {"steps": low, "low_usd": round(sum(map(price, low)), 2),
+            "high_usd": round(sum(map(price, low)) + rounds * 2 * price("fix-all"), 2),
+            "basis": "this repository's own steps" if costs else "a small example (no step was run here yet)",
+            "samples": {c: len(v) for c, v in costs.items()}}
+
+
+def _anomaly(past: list[dict], steps: list[dict], record: dict, factor: float) -> str | None:
+    import statistics
+    earlier = _history(past).get(record["command"], []) + [float(s["cost_usd"]) for s in steps[:-1]
+                                                              if s["command"] == record["command"] and s["cost_usd"]]
+    cost = record.get("cost_usd")
+    if factor <= 0 or len(earlier) < 3 or not cost:
+        return None
+    median = statistics.median(earlier)
+    if median > 0 and cost > factor * median:
+        return (f"{record['prompt']} cost ${cost:.2f}, {cost / median:.1f} times the median of its kind "
+                f"(${median:.2f} over {len(earlier)} steps)")
+    return None
+
+
+def notify(cfg: dict, cycle: Cycle, result: dict) -> str | None:
+    """Run `[run].notify` once the run has stopped. Its failure changes nothing: it is said, not raised."""
+    command = str(cfg.get("notify") or "").strip()
+    if not command:
+        return None
+    env = {**os.environ, "RITE_RUN_CYCLE": cycle.name, "RITE_RUN_STOP": result["stop"]["reason"],
+           "RITE_RUN_DETAIL": result["stop"]["detail"], "RITE_RUN_COST": f"{result['cost_usd']:.2f}",
+           "RITE_RUN_STEPS": str(len(result["steps"])),
+           "RITE_RUN_DECISIONS": " ".join(result["open_decisions"])}
+    shell = compose.find_bash() or (["cmd", "/c"] if os.name == "nt" else ["sh", "-c"])
+    try:
+        proc = subprocess.run([*shell, command], env=env, capture_output=True, text=True, timeout=60,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"[run].notify failed: {exc}"
+    return None if proc.returncode == 0 else f"[run].notify exited {proc.returncode}: {proc.stderr.strip()[-200:]}"
+
+
 # --- the loop --------------------------------------------------------------------------
 def settings(project: Project, **overrides) -> dict:
     cfg = dict(project.cfg["run"])
@@ -546,6 +713,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
         step = next_step(cycle, gate=cfg["phase_gate"], acked=acked, only_phase=only_phase)
         return {"cycle": cycle.name, "dry_run": True, "next": step, "steps": [], "cost_usd": 0.0,
                 "stop": _stop("dry-run", "nothing was run"), "worktree": shown,
+                "estimate": estimate(cycle, past, only_phase),
                 "limits": {k: cfg[k] for k in ("max_steps", "budget_usd", "step_budget_usd", "max_fix_rounds",
                                                "phase_gate", "step_timeout_s")},
                 "command": command_line(project, step, cfg, cycle) if step["kind"] == "step" else None}
@@ -553,12 +721,17 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
     steps: list[dict] = []
     tried: set[str] = set()
     spent = 0.0
+    by_phase: dict[str, float] = {}  # what each phase cost, past runs included
+    for e in past:
+        if e.get("event") == "step" and isinstance(e.get("cost_usd"), (int, float)):
+            by_phase[str(e.get("phase"))] = by_phase.get(str(e.get("phase")), 0.0) + float(e["cost_usd"])
+    strikes: dict[str, int] = {}  # rounds of fix-all that left a task with as many open fixes as before
     with run_lock(project, cycle):
         _log(project, cycle, run_id, "start", phase=only_phase, gate=cfg["phase_gate"],
              acked=sorted(acked))
         while True:
             cycle = reload()
-            for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"])):
+            for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"]), int(cfg["max_minor_rounds"])):
                 _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="rounds")
                 say(f"  asked {d['id']}: {d['question']}")
             cycle = reload()
@@ -573,14 +746,22 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 stop = _stop("budget", f"spent ${spent:.2f} of [run].budget_usd = {cfg['budget_usd']}; "
                              f"next was {step['prompt']}")
                 break
+            phase_cap = float(cfg["phase_budget_usd"])
+            if phase_cap > 0 and by_phase.get(str(step["phase"]), 0.0) >= phase_cap:
+                stop = _stop("budget", f"phase {step['phase']} spent ${by_phase[str(step['phase'])]:.2f} of "
+                             f"[run].phase_budget_usd = {cfg['phase_budget_usd']}; next was {step['prompt']}")
+                break
             if step["recheck"]:  # one look per run: a second finds what the first did
                 tried.update(i.id for i in cycle.items if i.status == "blocked")
             say(f"[{len(steps) + 1}] {step['prompt']} — {step['why']}")
             before_print = fingerprint(project, cycle)
             heads = {root: gitutil.resolve(root, "HEAD") for root in _repos(project)}
             done_before = {i.id for i in cycle.items if i.status == "done"}
+            fixes_before = {f.id for f in cycle.fixes}
+            load_before = {k: v["open"] for k, v in selection.fix_load(cycle).items()}
             outcome = run_step(project, step, cfg, cycle)
             spent += float(outcome["cost_usd"] or 0)
+            by_phase[str(step["phase"])] = by_phase.get(str(step["phase"]), 0.0) + float(outcome["cost_usd"] or 0)
             cycle = reload()
             findings = [str(f) for f in checkmod.run(project, [cycle], quick=True) if f.level == "error"]
             problems = audit(project, heads)
@@ -620,7 +801,27 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                             _log(project, cycle, run_id, "control", id=task.id, weak=measured["weak"])
                             say(f"    {task.id}: {len(measured['weak'])} criterion(s) passed before the work "
                                 "too — they measure nothing")
+                odd = _anomaly(past, steps, record, float(cfg["anomaly_factor"]))
+                if odd:
+                    stop = _stop("anomaly", odd + ": look at what it did before more is spent")
+                    break
+                new = [f.id for f in cycle.fixes if f.id not in fixes_before and f.status == "pending"]
+                if new and int(cfg["stability_runs"]) >= 2:
+                    for d in unstable_evidence(project, cycle, new, int(cfg["stability_runs"])):
+                        _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="unstable")
+                        say(f"  asked {d['id']}: {d['question']}")
+                    cycle = reload()
                 closed = [f.id for f in cycle.fixes if f.status == "done" and f.id not in done_before]
+                if step["command"] == "fix-all" and not step["recheck"]:
+                    # depth first: a fix past the limit of rounds is asked about once, under that name
+                    for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"]), int(cfg["max_minor_rounds"])):
+                        _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="rounds")
+                        say(f"  asked {d['id']}: {d['question']}")
+                    cycle = reload()
+                    for d in _stalled(project, cycle, load_before, strikes):
+                        _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="stalled")
+                        say(f"  asked {d['id']}: {d['question']}")
+                    cycle = reload()
                 if not (closed and cfg["verify"]):
                     continue
                 say(f"    verifying the closed fixes that go back to the same task(s) as {', '.join(closed)}")
@@ -644,11 +845,14 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
         if e.get("event") == "control" and e.get("weak"):
             look_at[str(e.get("id"))] = {"id": e.get("id"), "why": "criteria that passed before the work",
                                          "criteria": e["weak"]}
-    return {"cycle": cycle.name, "run": run_id, "look_at": list(look_at.values()), "dry_run": False, "steps": steps, "stop": stop,
-            "ok": stop["reason"] in CLEAN_STOPS, "cost_usd": round(spent, 4),
-            "open_decisions": [d["id"] for d in decisions.open_of(cycle)],
-            "journal": str(journal_path(project, cycle)),
-            "worktree": worktree_info(home, cycle) if cfg.get("in_worktree") else None}
+    result = {"cycle": cycle.name, "run": run_id, "look_at": list(look_at.values()), "dry_run": False,
+              "steps": steps, "stop": stop,
+              "ok": stop["reason"] in CLEAN_STOPS, "cost_usd": round(spent, 4),
+              "open_decisions": [d["id"] for d in decisions.open_of(cycle)],
+              "journal": str(journal_path(project, cycle)),
+              "worktree": worktree_info(home, cycle) if cfg.get("in_worktree") else None}
+    result["notify_error"] = notify(cfg, cycle, result)
+    return result
 
 
 def render(result: dict) -> str:
@@ -656,14 +860,19 @@ def render(result: dict) -> str:
         step = result["next"]
         if step["kind"] == "stop":
             return f"rite run {result['cycle']}: nothing to run — {step['reason']}: {step['detail']}"
+        est = result["estimate"]
         return (f"rite run {result['cycle']}: would start with {step['prompt']} — {step['why']}\n"
-                f"  {' '.join(result['command'][:3])} …")
+                f"  {' '.join(result['command'][:3])} …\n"
+                f"  about ${est['low_usd']:.2f} if no review finds anything, ${est['high_usd']:.2f} with a round "
+                f"of fixes per phase ({len(est['steps'])} step(s); priced by {est['basis']})")
     lines = [f"rite run {result['cycle']}: {len(result['steps'])} step(s)"
              + (f", ${result['cost_usd']:.2f}" if result["cost_usd"] else "")]
     for s in result["steps"]:
         lines.append(f"  {s['n']}. {s['prompt']} — {s['seconds']}s" + ("" if s["changed"] else " (nothing changed)"))
     stop = result["stop"]
     lines.append(f"stopped: {stop['reason']} — {stop['detail']}")
+    if result.get("notify_error"):
+        lines.append(result["notify_error"])
     for item in result.get("look_at") or []:
         lines.append(f"worth a look: {item['id']} — {item['why']}: " + "; ".join(item["criteria"]))
     wt = result.get("worktree")

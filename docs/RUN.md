@@ -47,7 +47,8 @@ waits only on you does not hold the next one: what can run, runs.
 | `step-failed`, `timeout` | the session failed, or ran past `[run].step_timeout_s` | 1 |
 | `check` | the step left the bookkeeping inconsistent (`rite check --quick`) | 1 |
 | `audit` | the step left uncommitted files, rewrote history, or committed a guarded path | 1 |
-| `max-steps`, `budget` | `[run].max_steps` or `[run].budget_usd` reached | 1 |
+| `max-steps`, `budget` | `[run].max_steps`, `[run].budget_usd` or `[run].phase_budget_usd` reached | 1 |
+| `anomaly` | a step cost several times the median of its kind (`[run].anomaly_factor`) | 1 |
 
 After a stop with exit 1, read `rite run <cycle> --log`, repair, and run again: the run resumes from
 the state.
@@ -64,6 +65,35 @@ overwrites, a permission it was denied. The item waits, blocked on the decision
 The driver itself queues one decision: a fix more than `[run].max_fix_rounds` deep in fixes on fixes
 is not retried. Its repairs keep needing repair; you choose between going on, deferring it, and
 fixing it by hand.
+
+## Rounds of fixes that end
+
+A limit of rounds bounds the loss; these keep the loop from starting a round that cannot help. Each
+hands the fix to you as a decision, already named:
+
+| Kind | When |
+|---|---|
+| `rounds` | a fix more than `max_fix_rounds` deep in fixes on fixes — or, for a `medium` or `low` one, more than `max_minor_rounds`: after the first round only `critical` and `high` are retried alone |
+| `stalled` | two rounds of `fix-all` in a row left a task with as many open fixes as before |
+| `regression` | the same closed fix turned red a second time: repairs are undoing each other |
+| `unstable` | the Evidence of a fix just opened gave different exit codes over `stability_runs` runs |
+
+A decision of kind `rounds` or `stalled` carries the chain of earlier repairs with their commits.
+`rite context` gives a fix that is a repair of a repair the same chain, so the next try reads what was
+tried. `[run].model_escalate` names a stronger model for a fix step once such a fix is open.
+
+## What it costs
+
+- `rite run --dry-run` prices the steps ahead: `low` if no review finds anything, `high` with one
+  round of fixes per phase, by the median of what each kind of step cost in this repository — or, before
+  any ran here, by a measurement on a small example, which a real repository exceeds.
+- Limits: `budget_usd` for the run, `phase_budget_usd` for a phase (past runs included),
+  `step_budget_usd` for one session, `max_steps`. A step several times dearer than its kind stops the
+  run (`anomaly`).
+- `[run].notify` runs a command when the run stops, so it does not wait hours for you unnoticed:
+  `notify = 'notify-send "rite $RITE_RUN_CYCLE" "$RITE_RUN_STOP: $RITE_RUN_DETAIL"'`.
+- Waiting costs nothing: the driver is a plain process, and a run stopped on decisions holds no session.
+- `rite stats` counts what the runs of a cycle spent and wasted.
 
 ## Criteria that measure nothing
 

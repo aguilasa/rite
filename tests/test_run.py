@@ -102,7 +102,7 @@ class RunTest(unittest.TestCase):
         return [e for e in json.loads(out)["entries"] if e.get("event") == event]
 
     def test_a_closed_fix_whose_verification_is_red_gets_a_fix_of_its_own(self):
-        self.given(fix_on={"ALP-TASK-01": "low"}, verification="test -f held.txt", green_at=2)
+        self.given(fix_on={"ALP-TASK-01": "high"}, verification="test -f held.txt", green_at=2)
         res = self.run_cycle()
         self.assertEqual(res["stop"]["reason"], "gate")
         self.assertEqual(self.calls().count("/rite:fix-all alpha"), 2)
@@ -116,7 +116,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(({r["verdict"] for r in second["ran"]}, second["opened"]), ({"green"}, []))
 
     def test_the_second_time_a_fix_turns_red_the_user_is_asked(self):
-        self.given(fix_on={"ALP-TASK-01": "low"}, verification="test -f held.txt")
+        self.given(fix_on={"ALP-TASK-01": "high"}, verification="test -f held.txt")
         res = self.run_cycle()
         self.assertEqual(res["stop"]["reason"], "decisions")
         self.assertEqual(self.calls().count("/rite:fix-all alpha"), 2)
@@ -145,6 +145,79 @@ class RunTest(unittest.TestCase):
         (self.root / "held.txt").write_text("x\n", encoding="utf-8")
         code, out, _ = self.fx.rite("verify", "FIX-ALP-001", "--cycle", "alpha", "--task", "ALP-TASK-01", "--json")
         self.assertEqual((code, json.loads(out)["fixes"][0]["verdict"]), (0, "green"))
+
+    # --- rounds, cost, what a step may see ---------------------------------------------
+    def test_a_minor_repair_of_a_repair_is_the_users_to_decide(self):
+        self.given(fix_on={"ALP-TASK-01": "low"}, refix=5)
+        res = self.run_cycle()
+        self.assertEqual(res["stop"]["reason"], "decisions")
+        self.assertEqual(self.calls().count("/rite:fix-all alpha"), 1)  # the second round is not started
+        self.assertEqual(self.status("FIX-ALP-002*"), "blocked")
+
+    def test_two_rounds_that_leave_as_many_open_fixes_stop_the_retries(self):
+        self.configure("max_fix_rounds = 0\nmax_minor_rounds = 0\n")
+        self.given(fix_on={"ALP-TASK-01": "high"}, refix=9)
+        res = self.run_cycle()
+        self.assertEqual(res["stop"]["reason"], "decisions")
+        self.assertEqual(self.calls().count("/rite:fix-all alpha"), 2)
+        _, out, _ = self.fx.rite("decision", "list", "--cycle", "alpha", "--json")
+        self.assertEqual([d["kind"] for d in json.loads(out)["decisions"]], ["stalled"])
+
+    def test_a_repair_of_a_repair_is_given_what_was_tried(self):
+        self.configure("max_fix_rounds = 0\nmax_minor_rounds = 0\n")
+        self.given(fix_on={"ALP-TASK-01": "high"}, refix=1)
+        self.run_cycle("--max-steps", "3", code=1)
+        context = self.fx.rite("context", "FIX-ALP-002")[1]
+        self.assertIn("earlier repairs FIX-ALP-002 stands on", context)
+        self.assertIn("- FIX-ALP-001 [done] found — commit ", context)
+
+    def test_dry_run_prices_the_steps_ahead(self):
+        self.given()
+        est = self.run_cycle("--dry-run")["estimate"]
+        self.assertEqual(est["steps"], ["execute-phase", "review-all", "review-phase"] * 2)
+        self.assertEqual((est["low_usd"], est["samples"]), (2.12, {}))
+        self.run_cycle()  # three steps at the stand-in's 0.50 each: now the repository's own prices
+        est = self.run_cycle("--dry-run")["estimate"]
+        self.assertEqual((est["steps"], est["low_usd"]), (["execute-phase", "review-all", "review-phase"], 1.5))
+        self.assertGreater(est["high_usd"], est["low_usd"])
+
+    def test_a_phase_stops_at_its_own_budget(self):
+        self.configure("phase_budget_usd = 0.9\n")
+        self.given()
+        res = self.run_cycle(code=1)
+        self.assertEqual((res["stop"]["reason"], len(res["steps"])), ("budget", 2))
+        self.assertIn("phase 1", res["stop"]["detail"])
+
+    def test_notify_is_run_when_the_run_stops(self):
+        out = self.root.parent / f"{self.root.name}-notified.txt"
+        self.addCleanup(lambda: out.unlink(missing_ok=True))
+        self.configure(f"""notify = 'echo "$RITE_RUN_CYCLE $RITE_RUN_STOP $RITE_RUN_STEPS" > {out}'\n""")
+        self.given()
+        res = self.run_cycle()
+        self.assertEqual((out.read_text().strip(), res["notify_error"]), ("alpha gate 3", None))
+
+    def test_a_step_does_not_inherit_what_looks_like_a_secret(self):
+        from rite_lib import run as runmod
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "x", "MY_API_KEY": "y", "ANTHROPIC_API_KEY": "z",
+                                          "EDITOR": "vi", "DEPLOY_SECRET": "s"}):
+            env = runmod.step_env({"env_strip": True, "env_keep": ["DEPLOY_SECRET"]})
+            self.assertEqual({k for k in ("GITHUB_TOKEN", "MY_API_KEY", "ANTHROPIC_API_KEY", "EDITOR", "DEPLOY_SECRET")
+                              if k in env}, {"ANTHROPIC_API_KEY", "EDITOR", "DEPLOY_SECRET"})
+            self.assertIn("GITHUB_TOKEN", runmod.step_env({"env_strip": False, "env_keep": []}))
+
+    def test_a_step_costing_many_times_its_kind_is_an_anomaly(self):
+        from rite_lib import run as runmod
+        past = [{"event": "step", "command": "fix-all", "cost_usd": c} for c in (0.2, 0.3, 0.25)]
+        step = {"command": "fix-all", "prompt": "/rite:fix-all a", "cost_usd": 2.0}
+        self.assertIn("8.0 times", runmod._anomaly(past, [step], step, 4))
+        self.assertIsNone(runmod._anomaly(past, [step], {**step, "cost_usd": 0.6}, 4))
+        self.assertIsNone(runmod._anomaly(past[:2], [step], step, 4))  # too few to call anything odd
+
+    def test_the_sandbox_is_asked_for_in_the_steps_own_settings(self):
+        self.configure("sandbox = true\n")
+        self.given()
+        command = self.run_cycle("--dry-run")["command"]
+        self.assertTrue(json.loads(command[command.index("--settings") + 1])["sandbox"]["enabled"])
 
     # --- criteria that measure nothing -------------------------------------------------
     def test_a_task_closed_on_a_criterion_green_before_the_work_is_worth_a_look(self):
@@ -264,7 +337,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(res["stop"]["reason"], "gate")
 
     def test_repairs_that_keep_needing_repair_are_handed_to_the_user(self):
-        self.configure("max_fix_rounds = 2\n")
+        self.configure("max_fix_rounds = 2\nmax_minor_rounds = 0\n")
         self.given(fix_on={"ALP-TASK-01": "low"}, refix=5)
         res = self.run_cycle()
         self.assertEqual(res["stop"]["reason"], "decisions")
