@@ -52,6 +52,11 @@ def main():
         Path(scenario_file).write_text(json.dumps(sc))
         print(json.dumps({"is_error": True, "result": "the model gave up", "total_cost_usd": 0.1}))
         sys.exit(1)
+    if command in sc.get("denied", []):
+        Path(scenario_file).write_text(json.dumps(sc))
+        print(json.dumps({"is_error": False, "result": "Bash asked for approval", "total_cost_usd": 0.5,
+                          "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "make all"}}]}))
+        return
     if command in sc.get("noop", []):
         pass
     elif command in sc.get("dirty", []):

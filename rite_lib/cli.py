@@ -506,6 +506,18 @@ def cmd_run(project: Project, args) -> int:
     return EXIT_OK if result["stop"]["reason"] in runmod.CLEAN_STOPS else EXIT_FAIL
 
 
+def cmd_permissions(project: Project, args) -> int:
+    from . import run as runmod
+    cycle = project.resolve_cycle(args.name or args.cycle)
+    rules = runmod.allow_list(project, cycle)
+    extra = [str(t) for t in project.cfg["run"]["allowed_tools"]]
+    _emit(args, {"cycle": cycle.name, "generated": rules, "configured": extra,
+                 "auto_allow": project.cfg["run"]["auto_allow"],
+                 "permission_mode": project.cfg["run"]["permission_mode"]},
+          "\n".join([*rules, *(f"{t}  ([run].allowed_tools)" for t in extra)]))
+    return EXIT_OK
+
+
 def cmd_serve(project: Project, args) -> int:
     from . import board
     return board.serve(project.root, host=args.host, port=args.port, tries=args.tries, poll=args.poll,
@@ -1082,6 +1094,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--log", action="store_true", help="print the journal of past runs instead of running")
     s.add_argument("--tail", type=int, default=30, help="with --log: the last N entries")
     s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("permissions", parents=[common],
+                       help="the tool rules a step of `rite run` is given, generated from the repository")
+    s.add_argument("name", nargs="?", help="the cycle")
+    s.set_defaults(fn=cmd_permissions)
 
     s = sub.add_parser("serve", parents=[common],
                        help="read-only board of the cycles in the browser, live (Ctrl+C stops)")

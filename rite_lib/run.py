@@ -216,7 +216,39 @@ def _repos(project: Project) -> list[Path]:
     return [r for r in dict.fromkeys(Path(p).resolve() for p in roots) if gitutil.is_repo(r)]
 
 
-def command_line(project: Project, step: dict, cfg: dict) -> list[str]:
+GIT_ALLOWED = ("status", "diff", "log", "show", "add", "commit", "rev-parse", "ls-files", "stash", "branch --show-current",
+               "merge-base", "cat-file", "archive", "check-ignore", "blame", "grep")
+
+
+READ_ONLY = ("echo", "head", "tail", "grep", "cat", "ls", "wc", "cd", "pwd", "test", "true", "sort", "uniq", "diff")
+
+
+def allow_list(project: Project, cycle: Cycle | None = None) -> list[str]:
+    """The Bash a step needs, from what the repository itself declares: Rite's own CLI, the git a cycle
+    uses (nothing that rewrites, discards or sends), the gates, and the `$ ` commands written in the
+    open items. A headless session has nobody to approve a command: what is not here is denied."""
+    cli = ops.PLUGIN_ROOT / "bin" / "rite"
+    rules = [f'Bash(sh "{cli}":*)', f"Bash(sh {cli}:*)", f'Bash("{cli}":*)', f"Bash({cli}:*)",
+             f"Bash(python {cli}.py:*)", "Bash(rite:*)"]
+    rules += [f"Bash(git {sub}:*)" for sub in GIT_ALLOWED]
+    rules += [f"Bash({tool}:*)" for tool in READ_ONLY]  # what a command line is piped through
+    commands = [str(g) for g in project.cfg["gates"]["global"] if isinstance(g, str)]
+    for item in (cycle.items if cycle else []):
+        if item.status in ("done", "skipped", "stale", "deferred"):
+            continue
+        with contextlib.suppress(OSError):
+            text = item.path.read_text(encoding="utf-8", errors="replace")
+            commands += compose._shell_lines(text)[0]
+            # a criterion or a verification written as a bullet names its command in its first code span
+            commands += [span.group(1) for line in text.splitlines() if compose.BULLET.match(line)
+                         for span in [compose.CODE_SPAN.search(line)] if span and " " in span.group(1)]
+    for command in dict.fromkeys(c.strip() for c in commands):
+        if command and "\n" not in command:
+            rules += [f"Bash({command})", f"Bash({command}:*)"]
+    return list(dict.fromkeys(rules))
+
+
+def command_line(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None) -> list[str]:
     kind = {"execute": "execute", "execute-phase": "execute", "execute-batch": "execute",
             "review-all": "review", "review": "review", "review-phase": "review"}.get(step["command"], "fix")
     cmd = [str(cfg["claude"]), "-p", step["prompt"], "--output-format", "json",
@@ -228,8 +260,9 @@ def command_line(project: Project, step: dict, cfg: dict) -> list[str]:
         cmd.append("--dangerously-skip-permissions")
     else:
         cmd += ["--permission-mode", str(cfg["permission_mode"])]
-        if cfg["allowed_tools"]:
-            cmd += ["--allowedTools", *map(str, cfg["allowed_tools"])]
+        allowed = [*(allow_list(project, cycle) if cfg["auto_allow"] else []), *map(str, cfg["allowed_tools"])]
+        if allowed:
+            cmd += ["--allowedTools", *dict.fromkeys(allowed)]
     if float(cfg["step_budget_usd"]) > 0:
         cmd += ["--max-budget-usd", str(cfg["step_budget_usd"])]
     return [*cmd, *map(str, cfg["claude_args"])]
@@ -249,8 +282,21 @@ def _parse_output(text: str) -> dict:
     return {}
 
 
-def run_step(project: Project, step: dict, cfg: dict) -> dict:
-    cmd = command_line(project, step, cfg)
+def _denied(out: dict) -> list[str]:
+    """The tool calls the session was refused, as `claude -p` reports them: each is a command nobody
+    was there to approve."""
+    seen = []
+    for d in out.get("permission_denials") or []:
+        if not isinstance(d, dict):
+            continue
+        given = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+        what = str(given.get("command") or given.get("file_path") or "")
+        seen.append(f"{d.get('tool_name')}: {what}"[:300])
+    return list(dict.fromkeys(seen))
+
+
+def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None) -> dict:
+    cmd = command_line(project, step, cfg, cycle)
     started = time.monotonic()
     env = {**os.environ, "RITE_RUN": "1", "RITE_HOME": str(ops.PLUGIN_ROOT)}
     try:
@@ -259,14 +305,15 @@ def run_step(project: Project, step: dict, cfg: dict) -> dict:
                               timeout=float(cfg["step_timeout_s"]))
     except subprocess.TimeoutExpired:
         return {"exit_code": None, "timed_out": True, "seconds": round(time.monotonic() - started, 1),
-                "cost_usd": None, "turns": None, "is_error": True, "result": ""}
+                "cost_usd": None, "turns": None, "is_error": True, "result": "", "usage": None, "denied": []}
     except FileNotFoundError as exc:
         raise RiteError(f"[run].claude = {cfg['claude']!r} is not a program on PATH ({exc})") from exc
     out = _parse_output(proc.stdout)
     result = str(out.get("result") or proc.stdout or proc.stderr or "")
     return {"exit_code": proc.returncode, "timed_out": False, "seconds": round(time.monotonic() - started, 1),
             "cost_usd": out.get("total_cost_usd"), "turns": out.get("num_turns"),
-            "is_error": bool(out.get("is_error")) or proc.returncode != 0, "result": result[-2000:]}
+            "is_error": bool(out.get("is_error")) or proc.returncode != 0, "result": result[-2000:],
+            "usage": out.get("usage"), "denied": _denied(out)}
 
 
 def audit(project: Project, before: dict[Path, str | None]) -> list[str]:
@@ -405,7 +452,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 "stop": _stop("dry-run", "nothing was run"),
                 "limits": {k: cfg[k] for k in ("max_steps", "budget_usd", "step_budget_usd", "max_fix_rounds",
                                                "phase_gate", "step_timeout_s")},
-                "command": command_line(project, step, cfg) if step["kind"] == "step" else None}
+                "command": command_line(project, step, cfg, cycle) if step["kind"] == "step" else None}
     run_id = uuid.uuid4().hex[:8]
     steps: list[dict] = []
     tried: set[str] = set()
@@ -436,7 +483,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
             before_print = fingerprint(project, cycle)
             heads = {root: gitutil.resolve(root, "HEAD") for root in _repos(project)}
             done_before = {f.id for f in cycle.fixes if f.status == "done"}
-            outcome = run_step(project, step, cfg)
+            outcome = run_step(project, step, cfg, cycle)
             spent += float(outcome["cost_usd"] or 0)
             cycle = reload()
             findings = [str(f) for f in checkmod.run(project, [cycle], quick=True) if f.level == "error"]
@@ -446,6 +493,8 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                       "check_errors": findings, "audit": problems}
             steps.append(record)
             _log(project, cycle, run_id, "step", **record)
+            for d in outcome["denied"]:
+                say(f"    denied — {d}")
             say(f"    {outcome['seconds']}s" + (f", ${outcome['cost_usd']:.2f}" if outcome["cost_usd"] else "")
                 + ("" if record["changed"] else ", nothing changed"))
             if outcome["timed_out"]:
@@ -459,6 +508,10 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 stop = _stop("step-failed", f"{step['prompt']} failed"
                              + (f" (exit {outcome['exit_code']})" if outcome["exit_code"] else "")
                              + f": {outcome['result'].strip().splitlines()[-1] if outcome['result'].strip() else ''}")
+            elif not record["changed"] and outcome["denied"]:
+                stop = _stop("permission", f"{step['prompt']} was denied {len(outcome['denied'])} call(s) and changed "
+                             f"nothing — first: {outcome['denied'][0]}. Allow what is safe in [run].allowed_tools "
+                             "(`rite permissions` lists what a step is given)", denied=outcome["denied"])
             elif not record["changed"]:
                 stop = _stop("no-progress", f"{step['prompt']} changed nothing: the same step would run again")
             else:

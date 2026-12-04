@@ -42,6 +42,7 @@ waits only on you does not hold the next one: what can run, runs.
 | `done` | every phase finished and reviewed: `/rite:close-cycle` (never run for you) | 0 |
 | `phase-done` | with `--phase`: that phase is finished and reviewed | 0 |
 | `blocked` | what is left waits on blocked items no command here can unblock | 1 |
+| `permission` | a step was denied a tool call and changed nothing: the stop names the call; allow what is safe in `[run].allowed_tools` | 1 |
 | `no-progress` | a step changed nothing — the same step would run again | 1 |
 | `step-failed`, `timeout` | the session failed, or ran past `[run].step_timeout_s` | 1 |
 | `check` | the step left the bookkeeping inconsistent (`rite check --quick`) | 1 |
@@ -83,9 +84,31 @@ ignored inside a step), a deletion.
 ## Permissions
 
 A headless session cannot show a permission prompt: what is not allowed is denied. By default a step
-runs with `--permission-mode acceptEdits` and the allow list of the project's own settings
-(`.claude/settings.json`), plus `[run].allowed_tools`. A denied command comes back as a queued
-decision, so the allow list grows by your answer, not by the session's need.
+runs with `--permission-mode acceptEdits` and three allow lists: the project's own settings
+(`.claude/settings.json`), `[run].allowed_tools`, and the rules Rite generates from what the
+repository declares (`[run].auto_allow`). `rite permissions <cycle>` prints the generated ones:
+
+- Rite's own CLI;
+- the git a cycle uses — `status`, `diff`, `log`, `add`, `commit`, `stash` and other reads; never
+  `push`, `reset`, `clean`, `checkout`, `rebase`;
+- read-only tools a command line is piped through (`grep`, `head`, `cat`, `ls`, …);
+- every `[gates].global` command;
+- the commands the open items name: `$ ` lines of their fences, and the first code span of a bullet.
+
+A denied command comes back as a queued decision, or as the stop `permission` when the step could do
+nothing without it. The allow list grows by your answer, not by the session's need.
+
+What a real run showed (`examples/python-minimal`, 2026-12-04): the generated list carries the main
+thread of a step, but workers and reviewers also run commands nobody wrote down beforehand — a `cd`
+into an exported copy, a pipe through a tool not listed — and are denied those. The run degrades
+without breaking (a task done in the main thread, a finding dropped for lack of output, a decision
+queued), but a review is thinner than one with Bash allowed. For full reviews, add `"Bash"` to
+`[run].allowed_tools` on a branch or worktree you can discard, or use `skip_permissions` in a
+container.
+
+The same run measured cost: a step started with the user's MCP servers cost $1.41; the same kind of
+step without them, $0.54. `[run].claude_args` defaults to `["--strict-mcp-config"]` for that reason;
+set it to `[]` when a step needs a server.
 
 `[run].skip_permissions = true` passes `--dangerously-skip-permissions`. Use it only on a machine you
 can throw away (a container, a VM): the audit below reports damage, it does not prevent it.

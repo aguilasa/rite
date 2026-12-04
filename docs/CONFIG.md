@@ -263,8 +263,9 @@ Statuses and severities are fixed, not configurable:
 | `model`, `model_execute`, `model_review`, `model_fix` | `""` | `--model` of a step; the specific one wins over `model`, `""` keeps the session default |
 | `permission_mode` | `"acceptEdits"` | `--permission-mode` of a step |
 | `allowed_tools` | `[]` | `--allowedTools`, added to the project's own allow list |
+| `auto_allow` | `true` | also give a step the Bash rules generated from the repository: Rite's CLI, non-destructive git, the gates, the commands open items name (`rite permissions`) |
 | `skip_permissions` | `false` | `true`: `--dangerously-skip-permissions` instead. Only on a machine you can throw away |
-| `claude_args` | `[]` | more arguments, appended as written |
+| `claude_args` | `["--strict-mcp-config"]` | more arguments, appended as written; the default starts a step without the user's MCP servers (measured at over half of a step's cost) |
 | `phase_gate` | `"human"` | `human`: stop when a phase is finished and reviewed, until run again; `auto`: go on |
 | `max_steps` | `40` | steps of one run; `0` runs none |
 | `verify` | `true` | after a step closes fixes, run the Verification of every closed fix of the same task; a red one gets a fix of its own ([RUN.md](RUN.md#repairs-that-did-not-hold)) |

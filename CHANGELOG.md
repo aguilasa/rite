@@ -27,6 +27,11 @@ All notable changes to this project are documented here. Versions follow [SemVer
   that closes fixes, for all closed fixes of the same task (`[run].verify`): a red one gets a fix of its
   own, with the output as Evidence and the repair that broke it as origin; the second time the same
   fix turns red the new fix waits on the user's decision.
+- **`rite permissions`**: the Bash rules a step of `rite run` is given, generated from the repository —
+  Rite's CLI, non-destructive git, the gates, the commands the open items name. `rite run` passes them
+  by default (`[run].auto_allow`); a step denied a call that changed nothing stops the run as
+  `permission`, naming the call. `[run].claude_args` defaults to `--strict-mcp-config`: a step without
+  the user's MCP servers was measured at well under half the cost.
 - **`/rite:run`**: starts `rite run` in the background from a session, asks the queued decisions when
   the run stops on them and starts it again; a finished phase, a finished cycle and a failed step are
   reported, never acted on. `rite run --dry-run --json` gives the `limits` in force.

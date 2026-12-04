@@ -146,6 +146,30 @@ class RunTest(unittest.TestCase):
         code, out, _ = self.fx.rite("verify", "FIX-ALP-001", "--cycle", "alpha", "--task", "ALP-TASK-01", "--json")
         self.assertEqual((code, json.loads(out)["fixes"][0]["verdict"]), (0, "green"))
 
+    # --- permissions -------------------------------------------------------------------
+    def test_a_step_is_given_the_rules_the_repository_declares(self):
+        self.given()
+        command = self.run_cycle("--dry-run")["command"]
+        rules = command[command.index("--allowedTools") + 1:]
+        _, out, _ = self.fx.rite("permissions", "alpha", "--json")
+        generated = json.loads(out)["generated"]
+        self.assertEqual(rules[:len(generated)], generated)
+        self.assertTrue(any(r.startswith('Bash(sh "') and r.endswith('/bin/rite":*)') for r in generated))
+        self.assertIn("Bash(git commit:*)", generated)
+        self.assertFalse([r for r in generated if "push" in r or "reset" in r or "git clean" in r])
+
+    def test_auto_allow_off_gives_only_what_is_configured(self):
+        self.configure('auto_allow = false\nallowed_tools = ["Bash(make:*)"]\n')
+        self.given()
+        command = self.run_cycle("--dry-run")["command"]
+        self.assertEqual(command[command.index("--allowedTools") + 1], "Bash(make:*)")
+        self.assertNotIn("Bash(git commit:*)", command)
+
+    def test_a_step_denied_its_commands_stops_the_run_naming_them(self):
+        self.given(denied=["execute-phase"])
+        res = self.run_cycle(code=1)
+        self.assertEqual((res["stop"]["reason"], res["stop"]["denied"]), ("permission", ["Bash: make all"]))
+
     # --- where it stops ----------------------------------------------------------------
     def test_a_queued_decision_stops_the_run_once_nothing_else_can_be_picked(self):
         self.given(fix_on={"ALP-TASK-01": "low"}, queue_on=["FIX-ALP-001"])
