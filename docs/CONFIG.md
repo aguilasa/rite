@@ -142,6 +142,7 @@ execution_log = ["Log de Execução", "Log de Execução *(preenchido após exec
 | `serialized_resources` | `"Serialized resources"` | profile; `batch-plan` serializes the names it lists |
 | `confirmed_decisions` | `"Confirmed decisions"` | profile; part of `context` |
 | `generated_artifacts` | `"Generated artifacts"` | profile; part of `context` |
+| `done_criteria` | `"Done criteria"` | task; `control` runs the first code span of each bullet, `check` warns of a bullet with none |
 
 `rite.py sections` proposes this block from the titles the items and profiles already use, and
 `--write` merges what it matched (see [COMMANDS.md](COMMANDS.md)). `check` warns about an open fix with
@@ -270,6 +271,7 @@ Statuses and severities are fixed, not configurable:
 | `claude_args` | `["--strict-mcp-config"]` | more arguments, appended as written; the default starts a step without the user's MCP servers (measured at over half of a step's cost) |
 | `phase_gate` | `"human"` | `human`: stop when a phase is finished and reviewed, until run again; `auto`: go on |
 | `max_steps` | `40` | steps of one run; `0` runs none |
+| `control` | `true` | after a step closes tasks, run their done criteria at the commit before the work (`rite control`); a criterion that passed there already is listed as worth a look when the run stops |
 | `verify` | `true` | after a step closes fixes, run the Verification of every closed fix of the same task; a red one gets a fix of its own ([RUN.md](RUN.md#repairs-that-did-not-hold)) |
 | `max_fix_rounds` | `3` | a fix deeper than this in fixes on fixes is queued for the user instead of retried; `0`: no limit |
 | `step_timeout_s` | `2700` | a step past it is killed and the run stops |

@@ -578,7 +578,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
             say(f"[{len(steps) + 1}] {step['prompt']} — {step['why']}")
             before_print = fingerprint(project, cycle)
             heads = {root: gitutil.resolve(root, "HEAD") for root in _repos(project)}
-            done_before = {f.id for f in cycle.fixes if f.status == "done"}
+            done_before = {i.id for i in cycle.items if i.status == "done"}
             outcome = run_step(project, step, cfg, cycle)
             spent += float(outcome["cost_usd"] or 0)
             cycle = reload()
@@ -611,6 +611,15 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
             elif not record["changed"]:
                 stop = _stop("no-progress", f"{step['prompt']} changed nothing: the same step would run again")
             else:
+                for task in (t for t in cycle.tasks if t.status == "done" and t.id not in done_before
+                             and cfg["control"]):
+                    with contextlib.suppress(RiteError, gitutil.GitError, subprocess.SubprocessError, OSError):
+                        measured = compose.control(project, task)
+                        if measured["weak"]:
+                            record.setdefault("weak_criteria", []).append({"id": task.id, "weak": measured["weak"]})
+                            _log(project, cycle, run_id, "control", id=task.id, weak=measured["weak"])
+                            say(f"    {task.id}: {len(measured['weak'])} criterion(s) passed before the work "
+                                "too — they measure nothing")
                 closed = [f.id for f in cycle.fixes if f.status == "done" and f.id not in done_before]
                 if not (closed and cfg["verify"]):
                     continue
@@ -630,7 +639,12 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
         _log(project, cycle, run_id, "stop", **{k: v for k, v in stop.items() if k != "kind"},
              steps=len(steps), cost_usd=round(spent, 4))
     cycle = reload()
-    return {"cycle": cycle.name, "run": run_id, "dry_run": False, "steps": steps, "stop": stop,
+    look_at = {}
+    for e in read_journal(project, cycle):
+        if e.get("event") == "control" and e.get("weak"):
+            look_at[str(e.get("id"))] = {"id": e.get("id"), "why": "criteria that passed before the work",
+                                         "criteria": e["weak"]}
+    return {"cycle": cycle.name, "run": run_id, "look_at": list(look_at.values()), "dry_run": False, "steps": steps, "stop": stop,
             "ok": stop["reason"] in CLEAN_STOPS, "cost_usd": round(spent, 4),
             "open_decisions": [d["id"] for d in decisions.open_of(cycle)],
             "journal": str(journal_path(project, cycle)),
@@ -650,6 +664,8 @@ def render(result: dict) -> str:
         lines.append(f"  {s['n']}. {s['prompt']} — {s['seconds']}s" + ("" if s["changed"] else " (nothing changed)"))
     stop = result["stop"]
     lines.append(f"stopped: {stop['reason']} — {stop['detail']}")
+    for item in result.get("look_at") or []:
+        lines.append(f"worth a look: {item['id']} — {item['why']}: " + "; ".join(item["criteria"]))
     wt = result.get("worktree")
     if wt:
         lines.append(f"ran in {wt['path']} on {wt['branch']}: {wt['ahead']} commit(s) not here yet — {wt['land']}")

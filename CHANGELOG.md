@@ -27,6 +27,12 @@ All notable changes to this project are documented here. Versions follow [SemVer
   that closes fixes, for all closed fixes of the same task (`[run].verify`): a red one gets a fix of its
   own, with the output as Evidence and the repair that broke it as origin; the second time the same
   fix turns red the new fix waits on the user's decision.
+- **`rite control <task>`**: runs a done task's criteria at the commit before its work and at the
+  work commit, each in an exported copy. A criterion green before the work with the same output is
+  `weak`: it would have passed with nothing done. `rite run` does it for every task a step closes
+  (`[run].control`) and lists those tasks as worth a look when it stops. `rite check` warns of a done
+  criterion, on a task not yet done, that names no command or file. `[sections].done_criteria` names
+  the section.
 - **`rite run --worktree`** (`[run].worktree`): the run works in a git worktree on the branch
   `rite/run-<cycle>`, where a step may run any Bash command (`[run].worktree_bash`); the user's tree and
   branch do not move until `rite run --land` fast-forwards them. The journal and the lock are shared.

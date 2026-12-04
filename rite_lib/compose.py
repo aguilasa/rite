@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import check as checkmod, decisions as decisionsmod, gitutil, markdown, ops, selection, views
-from .config import DEFAULTS
+from .config import DEFAULTS, NO_COMMIT
 from .model import Cycle, Item, Project, RiteError, display, resolve_link
 from .naming import as_list
 
@@ -475,11 +475,11 @@ def evidence_commands(text: str, evidence: list[str] | None = None,
             "recorded": recorded}
 
 
-def _export(repo: Path, into: Path) -> None:
-    """A copy of HEAD, for evidence that writes files: `git archive HEAD`, unpacked."""
+def _export(repo: Path, into: Path, rev: str = "HEAD") -> None:
+    """A copy of HEAD (or ``rev``), for evidence that writes files: `git archive`, unpacked."""
     import io
     import tarfile
-    data = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=repo, capture_output=True,
+    data = subprocess.run(["git", "archive", "--format=tar", rev], cwd=repo, capture_output=True,
                           check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         if hasattr(tarfile, "data_filter"):
@@ -821,6 +821,82 @@ def verify(project: Project, fixes: list, *, tail: int = 20, timeout: float | No
         results.append({"id": fix.id, "path": display(project.root, fix.path), "verdict": verdict,
                         "why": found["why"], "heading": found["heading"], "commands": runs})
     return results
+
+
+# --- control -------------------------------------------------------------------
+_TIMING = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:ms|s|sec|secs|seconds|µs|us|ns)\b")
+
+
+def criteria(text: str, titles: list[str]) -> list[dict] | None:
+    """The bullets of a task's Done criteria, each with the command it names (its first code span);
+    None when the task has no such section."""
+    found = markdown.first_section(text, titles)
+    if not found:
+        return None
+    out = []
+    for line in found[1].splitlines():
+        if not BULLET.match(line):
+            continue
+        said = re.sub(r"^\s*[-*+]\s+(?:\[[ xX]\]\s*)?", "", line).strip()
+        if not said:
+            continue  # the template's empty checkbox
+        span = CODE_SPAN.search(said)
+        out.append({"text": said, "command": span.group(1).strip() if span else None})
+    return out
+
+
+def control(project: Project, task, *, tail: int = 20, timeout: float | None = None) -> dict:
+    """Run a finished task's done criteria where the work is not: at the parent of its work commit, and
+    at the commit itself, each in an exported copy. A criterion that exits 0 before the work, with the
+    same output it gives after, would have passed with nothing done — `weak`: it measures nothing.
+
+    `measures`: red before, green after. `changed`: green both times, the output differs (it measures
+    by what it prints). `undecided`: it could not run in a bare copy (a dependency git does not hold),
+    or names no command."""
+    import shutil
+    import tempfile
+    if task.kind != "task" or task.status != "done":
+        raise RiteError(f"{task.id}: control is for a task closed as done")
+    repo = project.work_dir(task)
+    sha = str(task.fields.get("done_commit") or "")
+    base = gitutil.resolve(repo, f"{sha}^") if sha and sha != NO_COMMIT else None
+    if not base:
+        raise RiteError(f"{task.id} has no work commit with a parent to compare with (done_commit {sha or 'none'})")
+    found = criteria(task.path.read_text(encoding="utf-8", errors="replace"), project.section_titles("done_criteria"))
+    if timeout is None:
+        timeout = project.cfg["limits"]["reproduce_timeout_s"]
+    shell = project_shell(project)
+    cap = int(project.cfg["limits"]["inline_triage_max_output_kb"] * 1024) + 1
+    before_dir, after_dir = (Path(tempfile.mkdtemp(prefix="rite-control-")) for _ in range(2))
+    plain = lambda r: _TIMING.sub("<t>", r["output"]).strip()  # noqa: E731
+    results = []
+    try:
+        _export(repo, before_dir, base)
+        _export(repo, after_dir, sha)
+        for c in found or []:
+            if not c["command"]:
+                results.append({**c, "verdict": "undecided", "why": "names no command", "before": None, "after": None})
+                continue
+            command = unpin_cli(c["command"])[0]
+            before, after = (_run_one(command, where, tail=tail, shell=shell, timeout=timeout, cap_bytes=cap)
+                             for where in (before_dir, after_dir))
+            if after["exit_code"] != 0 or after["timed_out"] or before["timed_out"]:
+                verdict, why = "undecided", "does not pass in a bare copy of its own commit"
+            elif before["exit_code"] != 0:
+                verdict, why = "measures", "fails before the work, passes after"
+            elif plain(before) == plain(after):
+                verdict, why = "weak", "passes before the work, with the same output"
+            else:
+                verdict, why = "changed", "passes before the work, with another output"
+            results.append({**c, "verdict": verdict, "why": why,
+                            "before": {k: before[k] for k in ("exit_code", "output")},
+                            "after": {k: after[k] for k in ("exit_code", "output")}})
+    finally:
+        for folder in (before_dir, after_dir):
+            shutil.rmtree(folder, ignore_errors=True)
+    return {"id": task.id, "path": display(project.root, task.path), "base": base, "commit": sha,
+            "has_section": found is not None, "criteria": results,
+            "weak": [r["text"] for r in results if r["verdict"] == "weak"]}
 
 
 # --- sweep ---------------------------------------------------------------------

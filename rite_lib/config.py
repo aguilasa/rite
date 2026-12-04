@@ -59,6 +59,7 @@ DEFAULTS: dict = {
         "serialized_resources": "Serialized resources",
         "confirmed_decisions": "Confirmed decisions",
         "generated_artifacts": "Generated artifacts",
+        "done_criteria": "Done criteria",
     },
     "commit": {
         "style": "conventional",
@@ -99,12 +100,14 @@ DEFAULTS: dict = {
     # measured at over half of a step's cost
     # worktree: the run works in a checkout of its own, on the branch rite/run-<cycle>; worktree_bash: and
     # there every Bash command is allowed — the user's tree and branch are out of reach, the machine is not
+    # control: after a step closes tasks, their done criteria are run at the commit before the work; one
+    # that passed there already measures nothing, and is listed for the user at the gate
     # verify: after a step closes fixes, the Verification of every closed fix of the same task is run again
     "run": {"claude": "claude", "model": "", "model_execute": "", "model_review": "", "model_fix": "",
             "permission_mode": "acceptEdits", "allowed_tools": [], "auto_allow": True, "skip_permissions": False,
             "claude_args": ["--strict-mcp-config"], "phase_gate": "human", "max_steps": 40, "max_fix_rounds": 3,
             "step_timeout_s": 2700, "budget_usd": 0, "step_budget_usd": 0, "verify": True,
-            "worktree": False, "worktree_bash": True},
+            "worktree": False, "worktree_bash": True, "control": True},
 }
 
 ENUMS = {
@@ -265,7 +268,7 @@ def parse(root: Path, text: str) -> Config:
     for key in ("step_timeout_s", "budget_usd", "step_budget_usd"):
         if isinstance(run[key], bool) or not isinstance(run[key], (int, float)) or run[key] < 0:
             errors.append(f"[run].{key} must be a number >= 0")
-    for key in ("skip_permissions", "verify", "auto_allow", "worktree", "worktree_bash"):
+    for key in ("skip_permissions", "verify", "auto_allow", "worktree", "worktree_bash", "control"):
         if not isinstance(run[key], bool):
             errors.append(f"[run].{key} must be true or false")
     for key in ("allowed_tools", "claude_args"):

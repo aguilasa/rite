@@ -48,6 +48,7 @@ gates                = "Gates"              # profile: commands every item must 
 serialized_resources = "Serialized resources"  # profile: resources two workers cannot share
 confirmed_decisions  = "Confirmed decisions"   # profile: part of `rite context`
 generated_artifacts  = "Generated artifacts"   # profile: part of `rite context`
+done_criteria        = "Done criteria"         # task: `rite control` runs each bullet's first code span
 
 [commit]
 style            = "conventional"           # conventional | free

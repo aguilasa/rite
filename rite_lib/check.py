@@ -279,6 +279,7 @@ class Checker:
             self.check_profile(cycle)
             self.check_plan(cycle)
             self.check_fix_sections(cycle)
+            self.check_criteria(cycle)
             for f in [cycle.progress_path, cycle.fixes_path, *(i.path for i in cycle.items)]:
                 if f.is_file():
                     self.check_links(f)
@@ -566,6 +567,19 @@ class Checker:
                 self.warn(closer.path, f"closing task {closer.id} does not depend on {', '.join(missing)} of "
                           f"phase {phase} (rite set {closer.id} --depends-on "
                           f"{','.join([*closer.depends_on, *missing])})")
+
+    def check_criteria(self, cycle: Cycle) -> None:
+        """A done criterion that names no command and no file is checked by reading it, and a reader
+        agrees with what it reads. A warning, on tasks not yet done: the place to write the command is
+        the plan, before the work."""
+        from . import compose  # compose imports this module
+        for task in cycle.tasks:
+            if task.status not in ("pending", "in-progress"):
+                continue
+            for c in compose.criteria(task.body, self.p.section_titles("done_criteria")) or []:
+                if not c["command"]:
+                    self.warn(task.path, f"done criterion names no command or file to check it by: "
+                              f"'{c['text'][:80]}' (put the command in a code span)")
 
     def check_fix_sections(self, cycle: Cycle) -> None:
         """An open fix with neither an evidence nor a verification title reproduces as "nothing to

@@ -202,6 +202,18 @@ def cmd_verify(project: Project, args) -> int:
     return EXIT_FAIL if red else EXIT_OK
 
 
+def cmd_control(project: Project, args) -> int:
+    cycle, item = _item(project, args, args.id)
+    data = compose.control(project, item, tail=args.tail, timeout=args.timeout)
+    lines = [f"{data['id']}: criteria at {data['base'][:7]} (before the work) and at {data['commit'][:7]}"]
+    for c in data["criteria"]:
+        lines.append(f"  {c['verdict']}: {c['text']} — {c['why']}")
+    if not data["has_section"]:
+        lines.append("  no done criteria section")
+    _emit(args, {"cycle": cycle.name, **data}, "\n".join(lines))
+    return EXIT_FAIL if data["weak"] else EXIT_OK
+
+
 def cmd_sweep(project: Project, args) -> int:
     data = compose.sweep(project, terms=_ids(args.terms), cycle_name=args.cycle, item_id=args.id)
     lines = []
@@ -927,6 +939,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=float, metavar="SECONDS",
                    help="kill a command (and its children) running longer; default [limits].reproduce_timeout_s")
     s.set_defaults(fn=cmd_reproduce)
+
+    s = sub.add_parser("control", parents=[common],
+                       help="run a done task's criteria before its work commit; exit 1 when one passed already")
+    s.add_argument("id", help="the task")
+    s.add_argument("--tail", type=int, default=20, help="lines kept from a command that exits 0")
+    s.add_argument("--timeout", type=float, metavar="SECONDS",
+                   help="kill a command running longer; default [limits].reproduce_timeout_s")
+    s.set_defaults(fn=cmd_control)
 
     s = sub.add_parser("verify", parents=[common],
                        help="run the Verification of fixes closed as done; exit 1 when one is red again")

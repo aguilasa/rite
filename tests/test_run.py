@@ -146,6 +146,19 @@ class RunTest(unittest.TestCase):
         code, out, _ = self.fx.rite("verify", "FIX-ALP-001", "--cycle", "alpha", "--task", "ALP-TASK-01", "--json")
         self.assertEqual((code, json.loads(out)["fixes"][0]["verdict"]), (0, "green"))
 
+    # --- criteria that measure nothing -------------------------------------------------
+    def test_a_task_closed_on_a_criterion_green_before_the_work_is_worth_a_look(self):
+        task = next(self.cyc.glob("01-*.md"))
+        task.write_text(task.read_text(encoding="utf-8").replace("- [ ] it works", "- [ ] `test -f rite.toml` is there"),
+                        encoding="utf-8")
+        self.fx.git("commit", "-q", "-am", "docs: criterion")
+        self.given()
+        res = self.run_cycle()
+        self.assertEqual(res["stop"]["reason"], "gate")
+        self.assertEqual([(t["id"], t["criteria"]) for t in res["look_at"]],
+                         [("ALP-TASK-01", ["`test -f rite.toml` is there"])])
+        self.assertEqual(res["steps"][0]["weak_criteria"][0]["id"], "ALP-TASK-01")
+
     # --- a checkout of its own ---------------------------------------------------------
     def in_worktree(self):
         cache = self.root.parent / f"{self.root.name}-cache"

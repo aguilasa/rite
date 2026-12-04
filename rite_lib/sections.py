@@ -266,7 +266,7 @@ def detect(project: Project, cycles: list[Cycle]) -> dict:
 
 def render_block(project: Project, keys: dict) -> str:
     lines = ["[sections]"]
-    undetected = ("phase_label", "dependency_graph")
+    undetected = ("phase_label", "dependency_graph", "done_criteria")
     order = [k for k in config.DEFAULTS["sections"] if k not in undetected]
     lines += [f"{key} = {toml_value(project.section_titles(key))}  # not detected" for key in undetected]
     for key in order:

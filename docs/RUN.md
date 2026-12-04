@@ -65,6 +65,15 @@ The driver itself queues one decision: a fix more than `[run].max_fix_rounds` de
 is not retried. Its repairs keep needing repair; you choose between going on, deferring it, and
 fixing it by hand.
 
+## Criteria that measure nothing
+
+A reviewer reruns a task's done criteria; a criterion that would have passed with nothing done
+approves anything. After a step that closes tasks, the driver runs each one's criteria at the commit
+before its work, in an exported copy (`rite control`, no model). One that exits 0 there with the same
+output it gives after is `weak`; the run goes on, and lists the task as **worth a look** when it
+stops, so the gate of a phase points you at the few tasks to read. `rite check` warns, before the
+work, of a criterion that names no command or file at all. `[run].control = false` turns this off.
+
 ## Repairs that did not hold
 
 A fix closed as `done` is not taken at its word. After a step that closes fixes, the driver runs the

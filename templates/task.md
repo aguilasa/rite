@@ -25,7 +25,7 @@ review_commit: null
 - In:
 - Out:
 
-## Done criteria
+## {{done_criteria}}
 
 <!-- Verifiable only: a command and its expected output, a number produced by a versioned tool, a file that must exist. -->
 
