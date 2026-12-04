@@ -787,9 +787,13 @@ def verification_commands(text: str, titles: list[str]) -> dict:
     found = markdown.first_section(text, titles)
     if not found:
         return {"heading": None, "why": "no_section", "commands": []}
-    commands, _, broken, unprompted = _shell_lines(found[1])
+    commands, recorded, broken, unprompted = _shell_lines(found[1])
     if broken or unprompted:
         return {"heading": found[0], "why": "unterminated" if broken else "unprompted", "commands": []}
+    if not commands:
+        # a fence with no `$ ` at all: in a Verification that is the commands themselves, not an output
+        # (how a real review wrote it: one ```sh block, one line)
+        commands = [line.strip() for line in recorded if line.strip() and not line.lstrip().startswith("#")]
     if not commands:
         commands = [span.group(1).strip() for line in found[1].splitlines()
                     if BULLET.match(line) for span in [CODE_SPAN.search(line)] if span]

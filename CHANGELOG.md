@@ -27,6 +27,7 @@ All notable changes to this project are documented here. Versions follow [SemVer
   that closes fixes, for all closed fixes of the same task (`[run].verify`): a red one gets a fix of its
   own, with the output as Evidence and the repair that broke it as origin; the second time the same
   fix turns red the new fix waits on the user's decision.
+  A Verification written as a fence with no `$ ` prompt is read as its commands.
 - **`rite control <task>`**: runs a done task's criteria at the commit before its work and at the
   work commit, each in an exported copy. A criterion green before the work with the same output is
   `weak`: it would have passed with nothing done. `rite run` does it for every task a step closes

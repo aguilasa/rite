@@ -240,6 +240,13 @@ class RunTest(unittest.TestCase):
         res = self.run_cycle(code=1)
         self.assertEqual((res["stop"]["reason"], res["stop"]["denied"]), ("permission", ["Bash: make all"]))
 
+    def test_a_verification_fence_without_prompts_is_its_commands(self):
+        from rite_lib import compose
+        text = "## Verification\n\n```sh\ntest -f a && test -f b\n```\n\nMust exit 0.\n"
+        self.assertEqual(compose.verification_commands(text, ["Verification"])["commands"], ["test -f a && test -f b"])
+        text = "## Verification\n\n```text\n$ make check\nOK\n```\n"
+        self.assertEqual(compose.verification_commands(text, ["Verification"])["commands"], ["make check"])
+
     # --- where it stops ----------------------------------------------------------------
     def test_a_queued_decision_stops_the_run_once_nothing_else_can_be_picked(self):
         self.given(fix_on={"ALP-TASK-01": "low"}, queue_on=["FIX-ALP-001"])
