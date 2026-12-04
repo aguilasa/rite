@@ -22,6 +22,15 @@ All notable changes to this project are documented here. Versions follow [SemVer
   carries the decisions about an item, `rite check` validates the file, the guard refuses hand edits
   of it, and a cycle does not close over an open decision.
 
+- **`rite run <cycle>` drives a cycle**: per phase, `execute-phase`, `review-all`, `fix-all` while
+  fixes remain, then `review-phase` — each in a headless session of its own, the state read again
+  between steps ([docs/RUN.md](docs/RUN.md)). It stops when a phase is finished and reviewed
+  (`[run].phase_gate`), when only queued decisions are left, or when a step leaves something wrong:
+  inconsistent bookkeeping, uncommitted files, a guarded path committed, nothing changed, a limit of
+  steps or cost. A step is told to queue what is the user's to decide instead of asking; a fix more
+  than `[run].max_fix_rounds` deep in fixes on fixes is queued too. A step never pushes. One driver
+  per cycle; `rite run <cycle> --log` reads its journal. New `[run]` section in `rite.toml`.
+
 ### Fixed
 
 - **A lock left by a crashed `rite` no longer stops every later command**: the lock on a state file

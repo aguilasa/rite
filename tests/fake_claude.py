@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""A stand-in for `claude -p "/rite:<command> …"`: does to the cycle what the command would, through
+the real CLI, so `rite run` is tested without a model. What it does wrong on purpose is read from the
+JSON file named by FAKE_CLAUDE (see `Scenario` in test_run.py)."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = Path.cwd()
+
+
+def rite(*args, check=True):
+    proc = subprocess.run([sys.executable, str(ROOT / "bin/rite.py"), *args, "--json"], cwd=REPO,
+                          capture_output=True, text=True)
+    if check and proc.returncode != 0:
+        sys.exit(f"fake claude: rite {' '.join(args)}: {proc.stderr or proc.stdout}")
+    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+
+def git(*args):
+    subprocess.run(["git", *args], cwd=REPO, check=True, capture_output=True)
+
+
+def work(name, message):
+    path = REPO / "src" / f"{name}.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(path.read_text() + "x\n" if path.exists() else "x\n")
+    git("add", "--", str(path.relative_to(REPO)))
+    git("commit", "-q", "-m", message)
+
+
+def state(cycle, name):
+    folder = Path(rite("resolve-cycle", cycle)["path"])
+    path = REPO / folder / name
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def main():
+    scenario_file = os.environ.get("FAKE_CLAUDE")
+    sc = json.loads(Path(scenario_file).read_text()) if scenario_file else {}
+    prompt = sys.argv[sys.argv.index("-p") + 1]
+    command, *args = prompt.removeprefix("/rite:").split()
+    sc.setdefault("calls", []).append(prompt)
+    cycle = args[0]
+    done = lambda s: s in ("done", "skipped", "stale", "deferred")  # noqa: E731
+
+    if command in sc.get("fail", []):
+        Path(scenario_file).write_text(json.dumps(sc))
+        print(json.dumps({"is_error": True, "result": "the model gave up", "total_cost_usd": 0.1}))
+        sys.exit(1)
+    if command in sc.get("noop", []):
+        pass
+    elif command in sc.get("dirty", []):
+        (REPO / "left-behind.txt").write_text("x\n")
+    elif command in sc.get("guarded", []):
+        (REPO / "vendor").mkdir(exist_ok=True)
+        (REPO / "vendor/lib.py").write_text("x\n")
+        git("add", "vendor/lib.py")
+        git("commit", "-q", "-m", "feat: vendor")
+    elif command == "execute-phase":
+        while True:
+            tasks = state(cycle, "progress.json")["tasks"]
+            status = {t["id"]: t["status"] for t in tasks}
+            ready = [t for t in tasks if str(t["phase"]) == args[1] and t["status"] in ("pending", "in-progress")
+                     and all(done(status.get(d, "")) for d in t.get("depends_on") or [])]
+            if not ready:
+                break
+            work(ready[0]["id"], f"feat: {ready[0]['id']}")
+            rite("finish", ready[0]["id"])
+    elif command == "execute":
+        rite("mark", args[1], "pending", "--reason", "cause gone", "--commit")
+    elif command == "review-all":
+        for t in state(cycle, "progress.json")["tasks"]:
+            if t["status"] != "done" or t.get("reviewed_on") != "pending":
+                continue
+            severity = sc.get("fix_on", {}).pop(t["id"], None)
+            if severity:
+                fix = rite("new-fix", "--cycle", cycle, "--origin", t["id"], "--title", "found", "--severity",
+                           severity)["id"]
+                rite("mark-reviewed", t["id"], "--fixes", fix)
+            else:
+                rite("mark-reviewed", t["id"])
+    elif command == "fix-all":
+        for f in state(cycle, "fixes.json").get("fixes", []):
+            if f["status"] not in ("pending", "in-progress"):
+                continue
+            if f["id"] in sc.get("queue_on", []):
+                rite("decision", "new", "--cycle", cycle, "--item", f["id"], "--block", "--kind", "defer",
+                     "--question", "Out of scope: defer it?", "--option", "Fix now", "--option", "Defer")
+                continue
+            work(f["id"], f"fix: {f['id']}")
+            rite("finish", f["id"])
+            if sc.get("refix", 0) > 0:  # the repair needs a repair
+                sc["refix"] -= 1
+                new = rite("new-fix", "--cycle", cycle, "--origin", f["id"], "--title", "again", "--severity",
+                           "low")["id"]
+                rite("commit-new", new)
+    elif command == "review-phase":
+        folder = REPO / rite("resolve-cycle", cycle)["path"]
+        (folder / f"phase-{args[1]}-review.md").write_text(f"# Phase {args[1]} review\n\nNothing found.\n")
+        git("add", "-A", str(folder.relative_to(REPO)))
+        git("commit", "-q", "-m", f"chore(rite): review phase {args[1]}")
+    else:
+        sys.exit(f"fake claude: no stand-in for {prompt}")
+    if scenario_file:
+        Path(scenario_file).write_text(json.dumps(sc))
+    print(json.dumps({"is_error": False, "result": "done", "total_cost_usd": 0.5, "num_turns": 3}))
+
+
+if __name__ == "__main__":
+    main()

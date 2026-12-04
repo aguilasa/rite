@@ -1,0 +1,397 @@
+"""`rite run` — drive a cycle: execute, review and fix, phase by phase, one fresh session per step.
+
+The commands stay what they are: each does one kind of work and stops. This is the hand that used to
+be a person's — it reads the state, picks the next command, runs it in a headless session of its own
+(`claude -p`), and checks what the step left before the next one. It stops where a person is needed: a
+phase finished (`[run].phase_gate`), decisions queued and nothing else to pick, or anything that looks
+wrong — the bookkeeping inconsistent, a step that changed nothing, a guarded path written, a limit hit.
+
+Nothing here judges work. Judging is the review's; the driver only orders steps and counts.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+from . import check as checkmod, decisions, gitutil, guard, ops, phase as phasemod, selection, state
+from .config import OPEN_FIX_STATUSES
+from .model import Cycle, Project, RiteError, display
+from .stats import items_in
+
+RULES = Path(__file__).with_name("run_rules.md")
+# what a stop means for the caller: these end a run that went well, the others one that did not
+CLEAN_STOPS = ("done", "gate", "decisions", "phase-done", "dry-run")
+KEEP_TRYING = "Keep trying"
+
+
+# --- where the run keeps its own files -----------------------------------------------
+def run_dir(project: Project) -> Path:
+    """A folder git never tracks: inside the repository's git folder, or the temp folder for a
+    workspace. The journal and the run lock are a run's own, not the cycle's record."""
+    if gitutil.is_repo(project.root):
+        git_dir = gitutil.run(project.root, "rev-parse", "--absolute-git-dir").strip()
+        return Path(git_dir) / "rite"
+    digest = hashlib.sha1(str(project.root).encode("utf-8")).hexdigest()[:12]
+    return Path(tempfile.gettempdir()) / f"rite-run-{digest}"
+
+
+def journal_path(project: Project, cycle: Cycle) -> Path:
+    return run_dir(project) / f"run-{cycle.name}.jsonl"
+
+
+def read_journal(project: Project, cycle: Cycle) -> list[dict]:
+    try:
+        lines = journal_path(project, cycle).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    out = []
+    for line in lines:
+        with contextlib.suppress(json.JSONDecodeError):
+            out.append(json.loads(line))
+    return out
+
+
+def _log(project: Project, cycle: Cycle, run_id: str, event: str, **data) -> dict:
+    entry = {"at": ops.now(), "run": run_id, "event": event, **data}
+    path = journal_path(project, cycle)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+    return entry
+
+
+@contextlib.contextmanager
+def run_lock(project: Project, cycle: Cycle):
+    """One driver per cycle. Two would pick the same item and commit over each other."""
+    lock = run_dir(project) / f"run-{cycle.name}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        try:
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+            break
+        except FileExistsError:
+            if state._clear_stale(lock):
+                continue
+            raise RiteError(f"cycle {cycle.name} is already being driven by `rite run` "
+                            f"(pid {state._owner(lock) or '?'}); if none is running, delete {lock}")
+    try:
+        os.write(fd, str(os.getpid()).encode("ascii"))
+        os.close(fd)
+        yield
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(lock)
+
+
+# --- the policy ------------------------------------------------------------------------
+def _step(command: str, args: list[str], why: str, phase: str | None = None, recheck: bool = False) -> dict:
+    return {"kind": "step", "command": command, "args": args, "phase": phase, "why": why, "recheck": recheck,
+            "prompt": f"/rite:{command} {' '.join(args)}".strip()}
+
+
+def _stop(reason: str, detail: str, **data) -> dict:
+    return {"kind": "stop", "reason": reason, "detail": detail, **data}
+
+
+def review_file(cycle: Cycle, phase: str) -> Path:
+    return cycle.path / f"phase-{phase}-review.md"
+
+
+def next_step(cycle: Cycle, *, gate: str = "human", acked=(), tried=(), only_phase: str | None = None) -> dict:
+    """What a person reading `rite status` would run next, with the phase as the unit: its tasks, then
+    their reviews, then the fixes those opened, until nothing is left, then the phase as a whole.
+
+    ``acked``: phases whose gate the user already passed. ``tried``: blocked items this run already
+    re-checked — a second look would find what the first did.
+    """
+    index = cycle.by_id()
+    waiting_on_user = {str(d.get("item")) for d in decisions.open_of(cycle) if d.get("blocks")}
+    stuck: list[str] = []
+    known = phasemod.phases(cycle)
+    if only_phase is not None and only_phase not in known:
+        raise RiteError(f"cycle {cycle.name} has no phase {only_phase!r}; phases: {', '.join(known) or 'none'}")
+    for ph in known:
+        if only_phase is not None and ph != only_phase:
+            continue
+        tasks, fixes = items_in(cycle, [ph])
+        runnable = [t for t in tasks if t.status in ("pending", "in-progress")
+                    and not selection.unmet_deps(t, index)]
+        unreviewed = [t for t in tasks if t.status == "done" and t.fields.get("reviewed_on") == "pending"]
+        open_fixes = [f for f in fixes if f.status in OPEN_FIX_STATUSES]
+        pickable = [f for f in open_fixes if f.status != "blocked" and not selection.unmet_deps(f, index)]
+        finished = all(t.status in ("done", "skipped") for t in tasks) and not open_fixes
+        if any(f.fields.get("severity") in ("critical", "high") for f in pickable):
+            return _step("fix-all", [cycle.name], "critical/high fixes are open: fixed before more is built", ph)
+        if runnable:
+            return _step("execute-phase", [cycle.name, ph], f"{len(runnable)} task(s) of phase {ph} can run", ph)
+        if unreviewed:
+            return _step("review-all", [cycle.name], f"{len(unreviewed)} task(s) of phase {ph} await review", ph)
+        if pickable:
+            return _step("fix-all", [cycle.name], f"{len(pickable)} fix(es) of phase {ph} are open", ph)
+        if finished and not review_file(cycle, ph).is_file():
+            return _step("review-phase", [cycle.name, ph], f"phase {ph} is finished and not reviewed as a whole", ph)
+        if finished:
+            if only_phase is not None:
+                return _stop("phase-done", f"phase {ph} is finished and reviewed", phase=ph)
+            if gate == "human" and ph not in acked and ph != known[-1]:
+                return _stop("gate", f"phase {ph} is finished and reviewed: look at it, then run again", phase=ph)
+            continue
+        # not finished and nothing a command can pick: blocked on something
+        for t in tasks:
+            if t.status == "blocked" and t.id not in waiting_on_user and t.id not in tried:
+                return _step("execute", [cycle.name, t.id], f"{t.id} is blocked: re-check its recorded cause", ph,
+                             recheck=True)
+        if any(f.status == "blocked" and f.id not in waiting_on_user and f.id not in tried for f in open_fixes):
+            return _step("fix-all", [cycle.name], f"blocked fixes of phase {ph}: re-run their exit tests", ph,
+                         recheck=True)
+        stuck.append(ph)
+    rootless = [f for f in cycle.fixes if f.status in OPEN_FIX_STATUSES and f.status != "blocked"
+                and selection.root_of(f, index)[0] is None and not selection.unmet_deps(f, index)]
+    if rootless and only_phase is None:
+        return _step("fix-all", [cycle.name], f"{len(rootless)} fix(es) with no root task are open")
+    if stuck:
+        asked = [d["id"] for d in decisions.open_of(cycle)]
+        if asked:
+            return _stop("decisions", f"{len(asked)} decision(s) wait for the user ({', '.join(asked)}): "
+                         "/rite:decide, then run again", decisions=asked, phases=stuck)
+        return _stop("blocked", f"phase(s) {', '.join(stuck)} wait on blocked items nothing here can unblock",
+                     phases=stuck)
+    if not cycle.tasks:
+        return _stop("blocked", "the cycle has no tasks: /rite:plan-to-tasks")
+    return _stop("done", "every phase is finished and reviewed: /rite:close-cycle " + cycle.name)
+
+
+def _limit_rounds(project: Project, cycle: Cycle, limit: int) -> list[dict]:
+    """Fixes on fixes past the limit stop being retried: each open one is handed to the user. A repair
+    that needs a fourth repair is not converging, and a fifth try costs what the first four did."""
+    if limit <= 0:
+        return []
+    index = cycle.by_id()
+    asked = decisions.load(cycle)
+    made = []
+    for f in cycle.fixes:
+        if f.status == "blocked" or f.status not in OPEN_FIX_STATUSES:
+            continue
+        root, depth = selection.root_of(f, index)
+        if root is None or depth <= limit:
+            continue
+        if any(d.get("item") == f.id and d.get("kind") == "rounds" for d in asked):
+            continue  # asked already: the answer stands, whatever it was
+        made.append(decisions.new(
+            project, cycle, item_id=f.id, block=True, kind="rounds", source="rite run",
+            question=f"{f.id} is repair number {depth} on {root.id} and its repairs keep needing repair. Go on?",
+            options=[KEEP_TRYING, "Defer the fix", "I will fix it by hand"],
+            context=f"{depth} fixes deep; [run].max_fix_rounds = {limit}"))
+        cycle = project.load_cycle(cycle.path, archived=cycle.archived)
+    return made
+
+
+# --- one step --------------------------------------------------------------------------
+def fingerprint(project: Project, cycle: Cycle) -> str:
+    """What a step must change to have done anything: the state, the queue, the phase reviews, HEAD."""
+    h = hashlib.sha1()
+    files = [cycle.progress_state_path, cycle.fixes_state_path, decisions.path_of(cycle),
+             *sorted(cycle.path.glob("phase-*-review.md"))]
+    for path in files:
+        with contextlib.suppress(FileNotFoundError):
+            h.update(path.name.encode("utf-8") + b"\0" + path.read_bytes())
+    for root in _repos(project):
+        h.update((gitutil.resolve(root, "HEAD") or "").encode("ascii"))
+    return h.hexdigest()
+
+
+def _repos(project: Project) -> list[Path]:
+    """Every git repository a step may commit in: the root's, and the ones `[repos]` names."""
+    roots = [project.root, *project.repo_map.values()]
+    return [r for r in dict.fromkeys(Path(p).resolve() for p in roots) if gitutil.is_repo(r)]
+
+
+def command_line(project: Project, step: dict, cfg: dict) -> list[str]:
+    kind = {"execute": "execute", "execute-phase": "execute", "execute-batch": "execute",
+            "review-all": "review", "review": "review", "review-phase": "review"}.get(step["command"], "fix")
+    cmd = [str(cfg["claude"]), "-p", step["prompt"], "--output-format", "json",
+           "--append-system-prompt", RULES.read_text(encoding="utf-8")]
+    model = str(cfg.get(f"model_{kind}") or cfg["model"] or "")
+    if model:
+        cmd += ["--model", model]
+    if cfg["skip_permissions"]:
+        cmd.append("--dangerously-skip-permissions")
+    else:
+        cmd += ["--permission-mode", str(cfg["permission_mode"])]
+        if cfg["allowed_tools"]:
+            cmd += ["--allowedTools", *map(str, cfg["allowed_tools"])]
+    if float(cfg["step_budget_usd"]) > 0:
+        cmd += ["--max-budget-usd", str(cfg["step_budget_usd"])]
+    return [*cmd, *map(str, cfg["claude_args"])]
+
+
+def _parse_output(text: str) -> dict:
+    """The last JSON object `claude -p --output-format json` printed; nothing when it is not there."""
+    for line in reversed(text.strip().splitlines() or [""]):
+        with contextlib.suppress(json.JSONDecodeError):
+            data = json.loads(line)
+            if isinstance(data, dict):
+                return data
+    with contextlib.suppress(json.JSONDecodeError):
+        data = json.loads(text)
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def run_step(project: Project, step: dict, cfg: dict) -> dict:
+    cmd = command_line(project, step, cfg)
+    started = time.monotonic()
+    env = {**os.environ, "RITE_RUN": "1", "RITE_HOME": str(ops.PLUGIN_ROOT)}
+    try:
+        proc = subprocess.run(cmd, cwd=project.root, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", stdin=subprocess.DEVNULL, env=env,
+                              timeout=float(cfg["step_timeout_s"]))
+    except subprocess.TimeoutExpired:
+        return {"exit_code": None, "timed_out": True, "seconds": round(time.monotonic() - started, 1),
+                "cost_usd": None, "turns": None, "is_error": True, "result": ""}
+    except FileNotFoundError as exc:
+        raise RiteError(f"[run].claude = {cfg['claude']!r} is not a program on PATH ({exc})") from exc
+    out = _parse_output(proc.stdout)
+    result = str(out.get("result") or proc.stdout or proc.stderr or "")
+    return {"exit_code": proc.returncode, "timed_out": False, "seconds": round(time.monotonic() - started, 1),
+            "cost_usd": out.get("total_cost_usd"), "turns": out.get("num_turns"),
+            "is_error": bool(out.get("is_error")) or proc.returncode != 0, "result": result[-2000:]}
+
+
+def audit(project: Project, before: dict[Path, str | None]) -> list[str]:
+    """What a step must not leave: uncommitted files, or a guarded path changed in its commits. The
+    hook sees Edit and Write only; a path written from the shell is caught here, after the fact."""
+    problems: list[str] = []
+    for root in _repos(project):
+        name = display(project.root, root) or "."
+        dirty = gitutil.run(root, "status", "--porcelain", check=False).splitlines()
+        if dirty:
+            problems.append(f"{name}: {len(dirty)} uncommitted path(s) left ({dirty[0][3:]}"
+                            + (", …" if len(dirty) > 1 else "") + ")")
+        old, new = before.get(root), gitutil.resolve(root, "HEAD")
+        if not old or not new or old == new:
+            continue
+        if not gitutil.is_ancestor(root, old, new):
+            problems.append(f"{name}: history was rewritten (HEAD {old[:7]} is not an ancestor of {new[:7]})")
+            continue
+        for rel in gitutil.run(root, "diff", "--name-only", old, new).splitlines():
+            verdict = guard.classify(project.cfg, root / rel)
+            if verdict["blocked"] and verdict["kind"] != "state":
+                problems.append(f"{name}: {rel} is {verdict['kind'].replace('_', '-')} ({verdict['pattern']}) "
+                                "and a commit of this step changed it")
+    return problems
+
+
+# --- the loop --------------------------------------------------------------------------
+def settings(project: Project, **overrides) -> dict:
+    cfg = dict(project.cfg["run"])
+    cfg.update({k: v for k, v in overrides.items() if v is not None})
+    return cfg
+
+
+def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_run: bool = False,
+        progress=None, **overrides) -> dict:
+    cfg = settings(project, **overrides)
+    say = progress or (lambda line: print(line, file=sys.stderr, flush=True))
+    reload = lambda: project.load_cycle(cycle.path, archived=cycle.archived)  # noqa: E731
+    if cycle.archived:
+        raise RiteError(f"cycle {cycle.name} is archived")
+    past = read_journal(project, cycle)
+    acked = {str(e.get("phase")) for e in past if e.get("event") == "stop" and e.get("reason") == "gate"}
+    if dry_run:
+        step = next_step(cycle, gate=cfg["phase_gate"], acked=acked, only_phase=only_phase)
+        return {"cycle": cycle.name, "dry_run": True, "next": step, "steps": [], "cost_usd": 0.0,
+                "stop": _stop("dry-run", "nothing was run"),
+                "command": command_line(project, step, cfg) if step["kind"] == "step" else None}
+    run_id = uuid.uuid4().hex[:8]
+    steps: list[dict] = []
+    tried: set[str] = set()
+    spent = 0.0
+    with run_lock(project, cycle):
+        _log(project, cycle, run_id, "start", phase=only_phase, gate=cfg["phase_gate"],
+             acked=sorted(acked))
+        while True:
+            cycle = reload()
+            for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"])):
+                _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="rounds")
+                say(f"  asked {d['id']}: {d['question']}")
+            cycle = reload()
+            step = next_step(cycle, gate=cfg["phase_gate"], acked=acked, tried=tried, only_phase=only_phase)
+            if step["kind"] == "stop":
+                stop = step
+                break
+            if len(steps) >= int(cfg["max_steps"]):
+                stop = _stop("max-steps", f"[run].max_steps = {cfg['max_steps']} reached; next was {step['prompt']}")
+                break
+            if float(cfg["budget_usd"]) > 0 and spent >= float(cfg["budget_usd"]):
+                stop = _stop("budget", f"spent ${spent:.2f} of [run].budget_usd = {cfg['budget_usd']}; "
+                             f"next was {step['prompt']}")
+                break
+            if step["recheck"]:  # one look per run: a second finds what the first did
+                tried.update(i.id for i in cycle.items if i.status == "blocked")
+            say(f"[{len(steps) + 1}] {step['prompt']} — {step['why']}")
+            before_print = fingerprint(project, cycle)
+            heads = {root: gitutil.resolve(root, "HEAD") for root in _repos(project)}
+            outcome = run_step(project, step, cfg)
+            spent += float(outcome["cost_usd"] or 0)
+            cycle = reload()
+            findings = [str(f) for f in checkmod.run(project, [cycle], quick=True) if f.level == "error"]
+            problems = audit(project, heads)
+            record = {"n": len(steps) + 1, **{k: step[k] for k in ("command", "args", "phase", "why", "prompt")},
+                      **outcome, "changed": fingerprint(project, cycle) != before_print,
+                      "check_errors": findings, "audit": problems}
+            steps.append(record)
+            _log(project, cycle, run_id, "step", **record)
+            say(f"    {outcome['seconds']}s" + (f", ${outcome['cost_usd']:.2f}" if outcome["cost_usd"] else "")
+                + ("" if record["changed"] else ", nothing changed"))
+            if outcome["timed_out"]:
+                stop = _stop("timeout", f"{step['prompt']} ran past [run].step_timeout_s = {cfg['step_timeout_s']}")
+            elif problems:
+                stop = _stop("audit", f"{step['prompt']} left: " + "; ".join(problems), problems=problems)
+            elif findings:
+                stop = _stop("check", f"{step['prompt']} left the bookkeeping inconsistent: {findings[0]}"
+                             + (f" (+{len(findings) - 1})" if len(findings) > 1 else ""), errors=findings)
+            elif outcome["is_error"]:
+                stop = _stop("step-failed", f"{step['prompt']} failed"
+                             + (f" (exit {outcome['exit_code']})" if outcome["exit_code"] else "")
+                             + f": {outcome['result'].strip().splitlines()[-1] if outcome['result'].strip() else ''}")
+            elif not record["changed"]:
+                stop = _stop("no-progress", f"{step['prompt']} changed nothing: the same step would run again")
+            else:
+                continue
+            break
+        _log(project, cycle, run_id, "stop", **{k: v for k, v in stop.items() if k != "kind"},
+             steps=len(steps), cost_usd=round(spent, 4))
+    cycle = reload()
+    return {"cycle": cycle.name, "run": run_id, "dry_run": False, "steps": steps, "stop": stop,
+            "ok": stop["reason"] in CLEAN_STOPS, "cost_usd": round(spent, 4),
+            "open_decisions": [d["id"] for d in decisions.open_of(cycle)],
+            "journal": str(journal_path(project, cycle))}
+
+
+def render(result: dict) -> str:
+    if result["dry_run"]:
+        step = result["next"]
+        if step["kind"] == "stop":
+            return f"rite run {result['cycle']}: nothing to run — {step['reason']}: {step['detail']}"
+        return (f"rite run {result['cycle']}: would start with {step['prompt']} — {step['why']}\n"
+                f"  {' '.join(result['command'][:3])} …")
+    lines = [f"rite run {result['cycle']}: {len(result['steps'])} step(s)"
+             + (f", ${result['cost_usd']:.2f}" if result["cost_usd"] else "")]
+    for s in result["steps"]:
+        lines.append(f"  {s['n']}. {s['prompt']} — {s['seconds']}s" + ("" if s["changed"] else " (nothing changed)"))
+    stop = result["stop"]
+    lines.append(f"stopped: {stop['reason']} — {stop['detail']}")
+    if result["open_decisions"]:
+        lines.append(f"decisions waiting: {', '.join(result['open_decisions'])} (/rite:decide)")
+    return "\n".join(lines)

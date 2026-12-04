@@ -1,0 +1,90 @@
+# `rite run` — a cycle driven for you
+
+The commands each do one kind of work and stop; a person reads `next:` and types the next one.
+`rite run <cycle>` is that person: it reads the state, picks the command, runs it in a headless
+session of its own (`claude -p`), checks what the step left, and goes on. You are called for what is
+yours to decide.
+
+```sh
+rite run my-cycle --dry-run     # the first step and its command line; runs nothing
+rite run my-cycle               # until a phase is finished and reviewed, or something needs you
+rite run my-cycle --phase 2     # only that phase
+rite run my-cycle --log         # what past runs did
+```
+
+Each step is a fresh session: the context of one never grows into the next, and a run that stops
+resumes from the state, not from a transcript.
+
+## The order
+
+Per phase, in the cycle's order:
+
+```
+/rite:execute-phase   every task of the phase that can run
+/rite:review-all      the tasks it finished
+/rite:fix-all         the fixes the reviews opened — and again while fixes remain
+/rite:review-phase    the phase as a whole, once nothing is left to do, review or fix
+/rite:fix-all         what the phase review opened
+```
+
+Critical and high fixes go first. A blocked task or fix is re-checked once per run. A phase that
+waits only on you does not hold the next one: what can run, runs.
+
+## Where it stops
+
+| Stop | Meaning | Exit |
+|---|---|---|
+| `gate` | a phase is finished and reviewed (`[run].phase_gate = "human"`): look at it, run again | 0 |
+| `decisions` | nothing left to pick; the queue waits for you — `/rite:decide`, run again | 0 |
+| `done` | every phase finished and reviewed: `/rite:close-cycle` (never run for you) | 0 |
+| `phase-done` | with `--phase`: that phase is finished and reviewed | 0 |
+| `blocked` | what is left waits on blocked items no command here can unblock | 1 |
+| `no-progress` | a step changed nothing — the same step would run again | 1 |
+| `step-failed`, `timeout` | the session failed, or ran past `[run].step_timeout_s` | 1 |
+| `check` | the step left the bookkeeping inconsistent (`rite check --quick`) | 1 |
+| `audit` | the step left uncommitted files, rewrote history, or committed a guarded path | 1 |
+| `max-steps`, `budget` | `[run].max_steps` or `[run].budget_usd` reached | 1 |
+
+After a stop with exit 1, read `rite run <cycle> --log`, repair, and run again: the run resumes from
+the state.
+
+## What a step may not decide
+
+A step has nobody to ask. Its session is told
+([`rite_lib/run_rules.md`](../rite_lib/run_rules.md)) to take a recommended option only where the
+choice affects that run alone, listing it as `assumed:`, and to **queue** what is yours: deferring a
+fix, a gap becoming a task, a guarded path, later work pulled ahead, anything that deletes, moves or
+overwrites, a permission it was denied. The item waits, blocked on the decision
+([decision queue](CONCEPTS.md#decision-queue)); the rest goes on.
+
+The driver itself queues one decision: a fix more than `[run].max_fix_rounds` deep in fixes on fixes
+is not retried. Its repairs keep needing repair; you choose between going on, deferring it, and
+fixing it by hand.
+
+Never done by a run: closing the cycle, a retro, a push (`[commit].push = "after-each-item"` is
+ignored inside a step), a deletion.
+
+## Permissions
+
+A headless session cannot show a permission prompt: what is not allowed is denied. By default a step
+runs with `--permission-mode acceptEdits` and the allow list of the project's own settings
+(`.claude/settings.json`), plus `[run].allowed_tools`. A denied command comes back as a queued
+decision, so the allow list grows by your answer, not by the session's need.
+
+`[run].skip_permissions = true` passes `--dangerously-skip-permissions`. Use it only on a machine you
+can throw away (a container, a VM): the audit below reports damage, it does not prevent it.
+
+After every step the driver checks, without a model: nothing uncommitted is left in any repository
+of the project, no history was rewritten, and no commit of the step touched a path of
+`[guards]` — a path written from the shell, which the edit hook cannot see, is caught here.
+
+## The run's own files
+
+The journal (`run-<cycle>.jsonl`: each step's command, seconds, cost, whether it changed anything,
+and each stop) and the lock that keeps one driver per cycle live in `.git/rite/`: never tracked,
+never in the way of a clean tree. `rite run <cycle> --log [--tail N] [--json]` reads the journal.
+
+## Settings
+
+`[run]` in `rite.toml` — see [CONFIG.md](CONFIG.md#run). `--gate`, `--max-steps` and `--budget`
+override one run.

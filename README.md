@@ -165,6 +165,15 @@ the product's: [split layout](docs/CONCEPTS.md#split-layout).
 
 Details: [docs/COMMANDS.md](docs/COMMANDS.md) · concepts: [docs/CONCEPTS.md](docs/CONCEPTS.md).
 
+### A cycle driven for you
+
+`rite run <cycle>` (the CLI, from a terminal) runs that loop without you typing each command:
+per phase, execute, review, fix until nothing is left, then the phase as a whole — one fresh
+headless session per step. It stops when a phase is finished and reviewed, when the only thing
+left is a question for you (`/rite:decide`), or when a step leaves something wrong.
+`rite run <cycle> --dry-run` shows the first step without running it. Details, limits and
+permissions: [docs/RUN.md](docs/RUN.md).
+
 ## CLI
 
 Commands never touch state by hand; they call a stdlib-only CLI:

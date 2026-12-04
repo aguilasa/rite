@@ -253,6 +253,25 @@ Statuses and severities are fixed, not configurable:
 | --- | --- | --- |
 | `recommend` | `false` | `true`: `execute`, `execute-batch`, `execute-phase`, `review`, `review-all`, `review-phase`, `fix` and `fix-all` end by asking each open decision that has two or more viable paths, the recommended option first with its reason ([DECISIONS.md](DECISIONS.md)). Only decisions the run leaves to the user are asked; the next `/rite:` command never is. Absent or `false`: nothing changes. |
 
+## `[run]`
+
+`rite run`, the program that drives a cycle one headless session per step ([RUN.md](RUN.md)).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `claude` | `"claude"` | the program each step runs, as `claude -p "/rite:<command> …" --output-format json` |
+| `model`, `model_execute`, `model_review`, `model_fix` | `""` | `--model` of a step; the specific one wins over `model`, `""` keeps the session default |
+| `permission_mode` | `"acceptEdits"` | `--permission-mode` of a step |
+| `allowed_tools` | `[]` | `--allowedTools`, added to the project's own allow list |
+| `skip_permissions` | `false` | `true`: `--dangerously-skip-permissions` instead. Only on a machine you can throw away |
+| `claude_args` | `[]` | more arguments, appended as written |
+| `phase_gate` | `"human"` | `human`: stop when a phase is finished and reviewed, until run again; `auto`: go on |
+| `max_steps` | `40` | steps of one run; `0` runs none |
+| `max_fix_rounds` | `3` | a fix deeper than this in fixes on fixes is queued for the user instead of retried; `0`: no limit |
+| `step_timeout_s` | `2700` | a step past it is killed and the run stops |
+| `budget_usd` | `0` | the run stops once its steps spent this; `0`: no limit |
+| `step_budget_usd` | `0` | `--max-budget-usd` of each step; `0`: no limit |
+
 ## Example: legacy layout
 
 A repository with Portuguese file names, flat `docs/tasks/<cycle>/` folders and `CORR-*` fixes:

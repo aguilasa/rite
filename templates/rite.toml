@@ -98,3 +98,16 @@ stop_check = false                          # warn at end of turn if views are o
 
 [decisions]
 recommend = false                           # true: execute/review/fix end asking decisions, recommended first
+
+[run]                                       # `rite run`: a cycle driven step by step (docs/RUN.md)
+claude = "claude"                           # the program each step runs
+model = ""                                  # "" keeps the default; model_execute / model_review / model_fix override
+permission_mode = "acceptEdits"             # a headless step cannot be asked: what is not allowed is denied
+allowed_tools = []                          # added to the project's own allow list, e.g. ["Bash(npm test:*)"]
+skip_permissions = false                    # true only on a machine you can throw away
+phase_gate = "human"                        # stop when a phase is finished and reviewed; "auto" goes on
+max_steps = 40
+max_fix_rounds = 3                          # a fix deeper than this in fixes on fixes is handed to you
+step_timeout_s = 2700
+budget_usd = 0                              # 0: no limit; the run stops once it has spent this
+step_budget_usd = 0                         # 0: no limit; passed to each step

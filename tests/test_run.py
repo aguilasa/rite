@@ -1,0 +1,201 @@
+"""`rite run`: the driver picks the steps a person would, and stops where a person is needed."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fixtures import Fixture, fields
+
+FAKE = Path(__file__).with_name("fake_claude.py")
+
+
+@unittest.skipUnless(os.name == "posix", "the stand-in for claude is run by its shebang")
+class RunTest(unittest.TestCase):
+    """alpha: ALP-TASK-01 and -02 in phase 1, the closing ALP-TASK-03 (after -02) in phase 2."""
+
+    def setUp(self):
+        self.fx = Fixture("subfolder")
+        self.root = self.fx.root
+        self.cyc = self.root / "docs/rite/cycles/alpha"
+        self.scenario = self.root.parent / f"{self.root.name}-scenario.json"
+        self.configure()
+        env = mock.patch.dict(os.environ, {"FAKE_CLAUDE": str(self.scenario)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(lambda: self.scenario.unlink(missing_ok=True))
+        self.addCleanup(self.fx.cleanup)
+
+    def configure(self, extra: str = "") -> None:
+        text = (self.root / "rite.toml").read_text(encoding="utf-8").split("\n[run]")[0]
+        (self.root / "rite.toml").write_text(
+            f'{text}\n[run]\nclaude = "{FAKE}"\nclaude_args = []\n{extra}', encoding="utf-8")
+        self.fx.git("commit", "-q", "-am", "chore: run config")
+
+    def given(self, **scenario) -> None:
+        self.scenario.write_text(json.dumps(scenario), encoding="utf-8")
+
+    def calls(self) -> list[str]:
+        return json.loads(self.scenario.read_text(encoding="utf-8")).get("calls", [])
+
+    def run_cycle(self, *args, code=0) -> dict:
+        got, out, err = self.fx.rite("run", "alpha", *args, "--json")
+        self.assertEqual(got, code, err + out)
+        return json.loads(out)
+
+    def status(self, name: str) -> str:
+        return fields(next(self.cyc.glob(name)))["status"]
+
+    # --- the order of the steps ------------------------------------------------------
+    def test_a_phase_runs_execute_review_then_the_phase_review_and_stops_at_the_gate(self):
+        self.given()
+        res = self.run_cycle()
+        self.assertEqual(self.calls(), ["/rite:execute-phase alpha 1", "/rite:review-all alpha",
+                                        "/rite:review-phase alpha 1"])
+        self.assertEqual((res["stop"]["reason"], res["stop"]["phase"], res["ok"]), ("gate", "1", True))
+        self.assertEqual(res["cost_usd"], 1.5)
+        self.assertEqual(self.fx.git("status", "--porcelain"), "")
+
+        res = self.run_cycle()  # running again passes the gate
+        self.assertEqual(self.calls()[3:], ["/rite:execute-phase alpha 2", "/rite:review-all alpha",
+                                            "/rite:review-phase alpha 2"])
+        self.assertEqual(res["stop"]["reason"], "done")
+        self.assertIn("/rite:close-cycle alpha", res["stop"]["detail"])
+        self.assertEqual(self.fx.rite("archive", "alpha", "--dry-run")[0], 0)
+
+    def test_gate_auto_goes_through_every_phase(self):
+        self.given()
+        res = self.run_cycle("--gate", "auto")
+        self.assertEqual(res["stop"]["reason"], "done")
+        self.assertEqual(len(res["steps"]), 6)
+
+    def test_fixes_a_review_opened_are_repaired_before_the_phase_is_reviewed(self):
+        self.given(fix_on={"ALP-TASK-01": "low", "ALP-TASK-02": "high"})
+        self.run_cycle()
+        self.assertEqual(self.calls(), ["/rite:execute-phase alpha 1", "/rite:review-all alpha",
+                                        "/rite:fix-all alpha", "/rite:review-phase alpha 1"])
+        self.assertEqual(self.status("FIX-ALP-001.md"), "done")
+
+    def test_one_phase_only(self):
+        self.given()
+        res = self.run_cycle("--phase", "1")
+        self.assertEqual((res["stop"]["reason"], len(res["steps"])), ("phase-done", 3))
+        self.assertEqual(self.fx.rite("run", "alpha", "--phase", "9")[0], 1)
+
+    def test_dry_run_names_the_first_step_and_runs_nothing(self):
+        self.given()
+        res = self.run_cycle("--dry-run")
+        self.assertEqual(res["next"]["prompt"], "/rite:execute-phase alpha 1")
+        self.assertEqual(res["command"][:3], [str(FAKE), "-p", "/rite:execute-phase alpha 1"])
+        self.assertIn("--permission-mode", res["command"])
+        self.assertNotIn("--dangerously-skip-permissions", res["command"])
+        self.assertEqual(self.calls(), [])
+
+    # --- where it stops ----------------------------------------------------------------
+    def test_a_queued_decision_stops_the_run_once_nothing_else_can_be_picked(self):
+        self.given(fix_on={"ALP-TASK-01": "low"}, queue_on=["FIX-ALP-001"])
+        res = self.run_cycle()
+        self.assertEqual((res["stop"]["reason"], res["ok"]), ("decisions", True))
+        self.assertEqual(res["open_decisions"], ["DEC-ALP-001"])
+        self.assertEqual(self.status("FIX-ALP-001.md"), "blocked")
+        self.assertNotIn("/rite:review-phase alpha 1", self.calls())
+
+        self.assertEqual(self.fx.rite("decision", "answer", "DEC-ALP-001", "--cycle", "alpha",
+                                      "--answer", "Fix now")[0], 0)
+        self.given()  # this time the fix is repaired
+        res = self.run_cycle()
+        self.assertEqual([s["prompt"] for s in res["steps"]], ["/rite:fix-all alpha", "/rite:review-phase alpha 1"])
+        self.assertEqual(res["stop"]["reason"], "gate")
+
+    def test_repairs_that_keep_needing_repair_are_handed_to_the_user(self):
+        self.configure("max_fix_rounds = 2\n")
+        self.given(fix_on={"ALP-TASK-01": "low"}, refix=5)
+        res = self.run_cycle()
+        self.assertEqual(res["stop"]["reason"], "decisions")
+        self.assertEqual(self.calls().count("/rite:fix-all alpha"), 2)  # depth 1 and 2 tried, 3 asked
+        decision = json.loads(self.fx.rite("decision", "list", "--cycle", "alpha", "--json")[1])["decisions"][0]
+        self.assertEqual((decision["kind"], decision["item"]), ("rounds", "FIX-ALP-003"))
+        self.assertEqual(self.status("FIX-ALP-003.md"), "blocked")
+        # the user says go on: that fix is tried again and is not asked about twice
+        self.fx.rite("decision", "answer", decision["id"], "--cycle", "alpha", "--answer", "Keep trying")
+        self.given()
+        res = self.run_cycle()
+        self.assertEqual(res["steps"][0]["prompt"], "/rite:fix-all alpha")
+        self.assertEqual(self.status("FIX-ALP-003.md"), "done")
+
+    def test_a_step_that_changes_nothing_stops_the_run(self):
+        self.given(noop=["review-all"])
+        res = self.run_cycle(code=1)
+        self.assertEqual((res["stop"]["reason"], res["ok"]), ("no-progress", False))
+        self.assertEqual(self.calls(), ["/rite:execute-phase alpha 1", "/rite:review-all alpha"])
+
+    def test_a_failed_step_stops_the_run(self):
+        self.given(fail=["execute-phase"])
+        res = self.run_cycle(code=1)
+        self.assertEqual(res["stop"]["reason"], "step-failed")
+        self.assertIn("the model gave up", res["stop"]["detail"])
+
+    def test_uncommitted_files_left_by_a_step_stop_the_run(self):
+        self.given(dirty=["execute-phase"])
+        res = self.run_cycle(code=1)
+        self.assertEqual(res["stop"]["reason"], "audit")
+        self.assertIn("left-behind.txt", res["stop"]["detail"])
+
+    def test_a_guarded_path_written_from_the_shell_stops_the_run(self):
+        self.given(guarded=["execute-phase"])
+        res = self.run_cycle(code=1)
+        self.assertEqual(res["stop"]["reason"], "audit")
+        self.assertIn("vendor/lib.py is read-only", res["stop"]["detail"])
+
+    def test_limits_on_steps_and_on_cost(self):
+        self.given()
+        res = self.run_cycle("--max-steps", "1", code=1)
+        self.assertEqual((res["stop"]["reason"], len(res["steps"])), ("max-steps", 1))
+        res = self.run_cycle("--budget", "0.4", code=1)  # the step that crosses the budget is the last
+        self.assertEqual((res["stop"]["reason"], len(res["steps"])), ("budget", 1))
+
+    def test_a_blocked_task_is_rechecked_once_then_the_run_says_it_is_blocked(self):
+        self.assertEqual(self.fx.rite("mark", "ALP-TASK-01", "blocked", "--reason", "no emulator", "--commit")[0], 0)
+        self.given()
+        res = self.run_cycle()
+        self.assertEqual(self.calls()[0], "/rite:execute alpha ALP-TASK-01")  # cause gone: it ran on
+        self.assertEqual(res["stop"]["reason"], "gate")
+
+    # --- the run's own files --------------------------------------------------------------
+    def test_the_journal_records_each_step_outside_the_work_tree(self):
+        self.given()
+        self.run_cycle()
+        code, out, _ = self.fx.rite("run", "alpha", "--log", "--json")
+        log = json.loads(out)
+        self.assertEqual([e["event"] for e in log["entries"]], ["start", "step", "step", "step", "stop"])
+        self.assertIn("/.git/rite/", log["journal"])
+        self.assertEqual(log["entries"][1]["cost_usd"], 0.5)
+        self.assertEqual(self.fx.git("status", "--porcelain"), "")
+
+    def test_a_second_driver_on_the_same_cycle_is_refused(self):
+        lock = self.root / ".git/rite/run-alpha.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(str(os.getpid()), encoding="ascii")
+        code, _, err = self.fx.rite("run", "alpha")
+        self.assertEqual(code, 1)
+        self.assertIn("already being driven", err)
+
+    def test_a_step_of_a_run_never_pushes(self):
+        from rite_lib import compose, config
+        from rite_lib.model import Project
+        (self.root / "rite.toml").write_text(
+            (self.root / "rite.toml").read_text(encoding="utf-8") + '\n[commit]\npush = "after-each-item"\n',
+            encoding="utf-8")
+        project = Project(config.load(self.root))
+        item = project.find_item("ALP-TASK-01", None)[1]
+        with mock.patch.dict(os.environ, {"RITE_RUN": "1"}), \
+                mock.patch.object(compose.gitutil, "push", side_effect=AssertionError("pushed")):
+            self.assertEqual(compose._push_after_commit(project, item, False), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

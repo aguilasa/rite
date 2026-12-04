@@ -870,7 +870,8 @@ def _push_after_commit(project: Project, item: Item, no_repo: bool) -> list[dict
     Run after `rite finish` and `rite commit-new`. A failed push is reported, never fatal: the
     commit already stands in the local history. A repository with no remote is skipped.
     """
-    if project.cfg["commit"]["push"] != "after-each-item":
+    # a step of `rite run` never pushes: what a run with nobody watching made is sent by the user
+    if project.cfg["commit"]["push"] != "after-each-item" or os.environ.get("RITE_RUN"):
         return []
     roots = [project.root] if no_repo else [project.git_root(item), project.root]
     result = []

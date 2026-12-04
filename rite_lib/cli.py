@@ -458,6 +458,22 @@ def cmd_decision(project: Project, args) -> int:
     return EXIT_OK
 
 
+def cmd_run(project: Project, args) -> int:
+    from . import run as runmod
+    cycle = project.resolve_cycle(args.name or args.cycle)
+    if args.log:
+        entries = runmod.read_journal(project, cycle)[-args.tail:]
+        _emit(args, {"cycle": cycle.name, "journal": str(runmod.journal_path(project, cycle)), "entries": entries},
+              "\n".join(f"{e.get('at')} {e.get('run')} {e.get('event')}: "
+                        + str(e.get("prompt") or e.get("detail") or e.get("id") or "") for e in entries)
+              or f"no run of {cycle.name} is recorded")
+        return EXIT_OK
+    result = runmod.run(project, cycle, only_phase=args.phase, dry_run=args.dry_run, max_steps=args.max_steps,
+                        phase_gate=args.gate, budget_usd=args.budget)
+    _emit(args, result, runmod.render(result))
+    return EXIT_OK if result["stop"]["reason"] in runmod.CLEAN_STOPS else EXIT_FAIL
+
+
 def cmd_serve(project: Project, args) -> int:
     from . import board
     return board.serve(project.root, host=args.host, port=args.port, tries=args.tries, poll=args.poll,
@@ -1013,6 +1029,18 @@ def build_parser() -> argparse.ArgumentParser:
     d = ds.add_parser("check", parents=[common], help="exit 0 once the decision is answered")
     d.add_argument("id")
     s.set_defaults(fn=cmd_decision)
+
+    s = sub.add_parser("run", parents=[common],
+                       help="drive a cycle: execute, review and fix, phase by phase, a headless session per step")
+    s.add_argument("name", nargs="?", help="the cycle (or --cycle)")
+    s.add_argument("--phase", help="only this phase, then stop")
+    s.add_argument("--dry-run", action="store_true", help="say the first step and its command line, run nothing")
+    s.add_argument("--max-steps", type=int, help="override [run].max_steps")
+    s.add_argument("--gate", choices=("human", "auto"), help="override [run].phase_gate")
+    s.add_argument("--budget", type=float, help="override [run].budget_usd")
+    s.add_argument("--log", action="store_true", help="print the journal of past runs instead of running")
+    s.add_argument("--tail", type=int, default=30, help="with --log: the last N entries")
+    s.set_defaults(fn=cmd_run)
 
     s = sub.add_parser("serve", parents=[common],
                        help="read-only board of the cycles in the browser, live (Ctrl+C stops)")

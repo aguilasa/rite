@@ -90,6 +90,14 @@ DEFAULTS: dict = {
     "hooks": {"stop_check": False},
     # true: execute, review and fix end with their open decisions asked, recommended options first
     "decisions": {"recommend": False},
+    # `rite run`: the program that drives a cycle, one headless session per step
+    # phase_gate: human — stop when a phase is finished and reviewed; auto — go on to the next
+    # max_fix_rounds: a fix deeper than this in fixes on fixes is handed to the user, not retried
+    # budget_usd / step_budget_usd: 0 is no limit; skip_permissions is for a throw-away machine only
+    "run": {"claude": "claude", "model": "", "model_execute": "", "model_review": "", "model_fix": "",
+            "permission_mode": "acceptEdits", "allowed_tools": [], "skip_permissions": False,
+            "claude_args": [], "phase_gate": "human", "max_steps": 40, "max_fix_rounds": 3,
+            "step_timeout_s": 2700, "budget_usd": 0, "step_budget_usd": 0},
 }
 
 ENUMS = {
@@ -98,6 +106,7 @@ ENUMS = {
     ("commit", "style"): {"conventional", "free"},
     ("commit", "bookkeeping"): {"separate-commit"},
     ("commit", "push"): {"never", "on-request", "after-each-item"},
+    ("run", "phase_gate"): {"human", "auto"},
 }
 
 TASK_STATUSES = ("pending", "in-progress", "done", "blocked", "skipped")
@@ -242,6 +251,18 @@ def parse(root: Path, text: str) -> Config:
         limit = data["limits"][key]
         if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0:
             errors.append(f"[limits].{key} must be a number > 0")
+    run = data["run"]
+    for key in ("max_steps", "max_fix_rounds"):
+        if isinstance(run[key], bool) or not isinstance(run[key], int) or run[key] < 0:
+            errors.append(f"[run].{key} must be an integer >= 0")
+    for key in ("step_timeout_s", "budget_usd", "step_budget_usd"):
+        if isinstance(run[key], bool) or not isinstance(run[key], (int, float)) or run[key] < 0:
+            errors.append(f"[run].{key} must be a number >= 0")
+    if not isinstance(run["skip_permissions"], bool):
+        errors.append("[run].skip_permissions must be true or false")
+    for key in ("allowed_tools", "claude_args"):
+        if not isinstance(run[key], list) or not all(isinstance(v, str) for v in run[key]):
+            errors.append(f"[run].{key} must be a list of strings")
     cap = data["limits"]["review_parallel"]
     if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
         errors.append("[limits].review_parallel must be an integer >= 1")
