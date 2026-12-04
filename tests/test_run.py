@@ -284,6 +284,20 @@ class RunTest(unittest.TestCase):
         res = self.run_cycle()
         self.assertEqual((res["stop"]["reason"], self.calls().count("Second review alpha ALP-TASK-01")), ("gate", 1))
 
+    def test_the_board_shows_the_last_run_and_the_decisions_that_wait(self):
+        from rite_lib.board import Board
+        board = Board(self.root)
+        folder = "docs/rite/cycles/alpha"
+        self.assertIsNone(board.cycle(folder)["run"])
+        before = board.snapshot()
+        self.given(fix_on={"ALP-TASK-01": "low"}, queue_on=["FIX-ALP-001"])
+        self.run_cycle()
+        data = board.cycle(folder)
+        self.assertEqual((data["run"]["running"], data["run"]["stop"]["reason"], len(data["run"]["steps"])),
+                         (False, "decisions", 6))
+        self.assertEqual([(d["id"], d["item"]) for d in data["decisions"]], [("DEC-ALP-001", "FIX-ALP-001")])
+        self.assertNotEqual(board.snapshot()[folder], before[folder])  # a step ending reaches the page
+
     # --- a checkout of its own ---------------------------------------------------------
     def in_worktree(self):
         cache = self.root.parent / f"{self.root.name}-cache"

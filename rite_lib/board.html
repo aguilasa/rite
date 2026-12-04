@@ -74,6 +74,24 @@
         <span v-if="cycle.archived" class="badge text-bg-secondary align-middle">closed</span>
       </h1>
       <p class="text-secondary"><small>{{ cycle.folder }}</small></p>
+      <div v-if="cycle.run" class="alert py-2" :class="cycle.run.running ? 'alert-info' : 'alert-light border'">
+        <strong>rite run</strong>
+        <span v-if="cycle.run.running" class="badge text-bg-info">running</span>
+        <span v-else-if="cycle.run.stop" class="badge text-bg-secondary">stopped: {{ cycle.run.stop.reason }}</span>
+        <span v-else class="badge text-bg-warning">interrupted</span>
+        <small class="text-secondary"> {{ cycle.run.steps.length }} step(s), ${{ cycle.run.cost_usd.toFixed(2) }} this run, ${{ cycle.run.total_cost_usd.toFixed(2) }} in all</small>
+        <div v-if="cycle.run.stop"><small>{{ cycle.run.stop.detail }}</small></div>
+        <ol class="mb-0 small">
+          <li v-for="s in cycle.run.steps" :key="s.n"><code>{{ s.prompt }}</code> — {{ s.seconds }}s<span v-if="s.cost_usd">, ${{ s.cost_usd.toFixed(2) }}</span><em v-if="!s.changed"> (nothing changed)</em></li>
+        </ol>
+      </div>
+      <div v-if="cycle.decisions && cycle.decisions.length" class="alert alert-warning py-2">
+        <strong>{{ cycle.decisions.length }} decision(s) wait for you</strong> <small>— answer with <code>/rite:decide</code></small>
+        <ul class="mb-0 small">
+          <li v-for="d in cycle.decisions" :key="d.id"><strong>{{ d.id }}</strong><span v-if="d.item"> · <a :href="itemHref(d.item)">{{ d.item }}</a></span> — {{ d.question }}
+            <span class="text-secondary">[{{ d.options.map(o => o === d.recommended ? o + ' (recommended)' : o).join(' / ') }}]</span></li>
+        </ul>
+      </div>
       <ul class="nav nav-tabs mb-3">
         <li class="nav-item" v-for="tab in ['tasks', 'fixes']" :key="tab">
           <a class="nav-link" :class="{ active: route.tab === tab }" :href="cycleHref(cycle.folder, tab, true)">

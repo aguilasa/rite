@@ -89,7 +89,41 @@ class Board:
                  for n, t in enumerate(cycle.tasks)]
         fixes = [{k: f.fields.get(k) for k in FIX_COLUMNS} for f in cycle.fixes]
         return {"name": cycle.name, "prefix": cycle.prefix, "folder": folder, "archived": cycle.archived,
-                "phases": phase.phases(cycle), "tasks": tasks, "fixes": fixes}
+                "phases": phase.phases(cycle), "tasks": tasks, "fixes": fixes,
+                "decisions": self.decisions(cycle), "run": self.run(project, cycle)}
+
+    @staticmethod
+    def decisions(cycle: Cycle) -> list[dict]:
+        """The questions that wait for the user, as the queue holds them."""
+        from . import decisions
+        try:
+            return [{k: d.get(k) for k in ("id", "item", "kind", "question", "options", "recommended", "context",
+                                           "asked_at")} for d in decisions.open_of(cycle)]
+        except RiteError:
+            return []
+
+    @staticmethod
+    def run(project: Project, cycle: Cycle) -> dict | None:
+        """The last `rite run` of the cycle, from its journal: its steps, whether it still runs, why it
+        stopped. None when the cycle was never driven."""
+        from . import run as runmod
+        try:
+            entries = runmod.read_journal(project, cycle)
+            lock = runmod.run_dir(project) / f"run-{cycle.name}.lock"
+        except Exception:  # noqa: BLE001 — the board shows the cycle whatever the journal is
+            return None
+        starts = [i for i, e in enumerate(entries) if e.get("event") == "start"]
+        if not starts:
+            return None
+        last = entries[starts[-1]:]
+        steps = [{"n": e.get("n"), "prompt": e.get("prompt"), "seconds": e.get("seconds"),
+                  "cost_usd": e.get("cost_usd"), "changed": e.get("changed"), "at": e.get("at")}
+                 for e in last if e.get("event") == "step"]
+        stop = next((e for e in reversed(last) if e.get("event") == "stop"), None)
+        return {"id": last[0].get("run"), "started_at": last[0].get("at"), "running": stop is None and lock.exists(),
+                "steps": steps, "cost_usd": round(sum(float(s["cost_usd"] or 0) for s in steps), 2),
+                "stop": {"reason": stop.get("reason"), "detail": stop.get("detail"), "at": stop.get("at")} if stop else None,
+                "total_cost_usd": round(sum(float(e.get("cost_usd") or 0) for e in entries if e.get("event") == "step"), 2)}
 
     def item(self, folder: str, item_id: str) -> dict:
         project, cycle = self.find(folder)
@@ -106,9 +140,17 @@ class Board:
         """{folder: fingerprint} — (mtime, size) of the state files and the item files of each cycle."""
         project = self.project()
         out = {}
+        try:  # the journal and the lock of `rite run` live in the git folder: a step shows as it ends
+            from . import run as runmod
+            journal_dir = runmod.run_dir(project)
+        except Exception:  # noqa: BLE001
+            journal_dir = None
         for path, _ in self.cycle_dirs(project):
             files = [path / project.progress_state, path / project.fixes_state]
             files += [file for _, file, _ in project.item_files(path)]
+            files.append(path / "decisions.json")
+            if journal_dir:
+                files += [journal_dir / f"run-{path.name}.jsonl", journal_dir / f"run-{path.name}.lock"]
             out[display(project.root, path)] = tuple((f.name, *_stat(f)) for f in files)
         return out
 
