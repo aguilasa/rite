@@ -96,6 +96,56 @@ class RunTest(unittest.TestCase):
         self.assertEqual((res["limits"]["max_steps"], res["limits"]["phase_gate"]), (40, "human"))
         self.assertEqual(self.calls(), [])
 
+    # --- repairs that did not hold -----------------------------------------------------
+    def journal(self, event: str) -> list[dict]:
+        _, out, _ = self.fx.rite("run", "alpha", "--log", "--tail", "200", "--json")
+        return [e for e in json.loads(out)["entries"] if e.get("event") == event]
+
+    def test_a_closed_fix_whose_verification_is_red_gets_a_fix_of_its_own(self):
+        self.given(fix_on={"ALP-TASK-01": "low"}, verification="test -f held.txt", green_at=2)
+        res = self.run_cycle()
+        self.assertEqual(res["stop"]["reason"], "gate")
+        self.assertEqual(self.calls().count("/rite:fix-all alpha"), 2)
+        again = fields(next(self.cyc.glob("FIX-ALP-002*")))
+        self.assertEqual((again["origin"], again["status"]), ("FIX-ALP-001", "done"))
+        self.assertEqual(again["title"], "FIX-ALP-001 is red again: its verification fails at HEAD")
+        text = next(self.cyc.glob("FIX-ALP-002*")).read_text(encoding="utf-8")
+        self.assertIn("$ test -f held.txt\n# exit 1", text)
+        first, second = self.journal("verify")
+        self.assertEqual(first["opened"], [{"id": "FIX-ALP-002", "red": "FIX-ALP-001", "origin": "FIX-ALP-001"}])
+        self.assertEqual(({r["verdict"] for r in second["ran"]}, second["opened"]), ({"green"}, []))
+
+    def test_the_second_time_a_fix_turns_red_the_user_is_asked(self):
+        self.given(fix_on={"ALP-TASK-01": "low"}, verification="test -f held.txt")
+        res = self.run_cycle()
+        self.assertEqual(res["stop"]["reason"], "decisions")
+        self.assertEqual(self.calls().count("/rite:fix-all alpha"), 2)
+        third = fields(next(self.cyc.glob("FIX-ALP-003*")))
+        # one fix for the two that are red: the repair of the repair failing is FIX-ALP-001 red once more
+        self.assertEqual((third["origin"], third["status"], third["title"][:11]),
+                         ("FIX-ALP-002", "blocked", "FIX-ALP-001"))
+        self.assertEqual(list(self.cyc.glob("FIX-ALP-004*")), [])
+        _, out, _ = self.fx.rite("decision", "list", "--cycle", "alpha", "--json")
+        asked = json.loads(out)["decisions"][0]
+        self.assertEqual((asked["item"], asked["kind"]), ("FIX-ALP-003", "regression"))
+
+    def test_verify_off_runs_no_verification(self):
+        self.configure("verify = false\n")
+        self.given(fix_on={"ALP-TASK-01": "low"}, verification="test -f held.txt")
+        res = self.run_cycle()
+        self.assertEqual((res["stop"]["reason"], self.journal("verify")), ("gate", []))
+
+    def test_rite_verify_says_which_closed_fix_is_red(self):
+        self.configure("verify = false\n")
+        self.given(fix_on={"ALP-TASK-01": "low"}, verification="test -f held.txt")
+        self.run_cycle()
+        code, out, _ = self.fx.rite("verify", "--cycle", "alpha", "--json")
+        data = json.loads(out)
+        self.assertEqual((code, data["red"], data["fixes"][0]["verdict"]), (1, ["FIX-ALP-001"], "red"))
+        (self.root / "held.txt").write_text("x\n", encoding="utf-8")
+        code, out, _ = self.fx.rite("verify", "FIX-ALP-001", "--cycle", "alpha", "--task", "ALP-TASK-01", "--json")
+        self.assertEqual((code, json.loads(out)["fixes"][0]["verdict"]), (0, "green"))
+
     # --- where it stops ----------------------------------------------------------------
     def test_a_queued_decision_stops_the_run_once_nothing_else_can_be_picked(self):
         self.given(fix_on={"ALP-TASK-01": "low"}, queue_on=["FIX-ALP-001"])

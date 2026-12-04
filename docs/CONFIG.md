@@ -267,6 +267,7 @@ Statuses and severities are fixed, not configurable:
 | `claude_args` | `[]` | more arguments, appended as written |
 | `phase_gate` | `"human"` | `human`: stop when a phase is finished and reviewed, until run again; `auto`: go on |
 | `max_steps` | `40` | steps of one run; `0` runs none |
+| `verify` | `true` | after a step closes fixes, run the Verification of every closed fix of the same task; a red one gets a fix of its own ([RUN.md](RUN.md#repairs-that-did-not-hold)) |
 | `max_fix_rounds` | `3` | a fix deeper than this in fixes on fixes is queued for the user instead of retried; `0`: no limit |
 | `step_timeout_s` | `2700` | a step past it is killed and the run stops |
 | `budget_usd` | `0` | the run stops once its steps spent this; `0`: no limit |

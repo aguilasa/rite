@@ -22,6 +22,11 @@ All notable changes to this project are documented here. Versions follow [SemVer
   carries the decisions about an item, `rite check` validates the file, the guard refuses hand edits
   of it, and a cycle does not close over an open decision.
 
+- **A closed fix is verified, and one repair may not undo another**: `rite verify` runs the
+  Verification of fixes closed as `done` and says which are `red`. `rite run` does it after every step
+  that closes fixes, for all closed fixes of the same task (`[run].verify`): a red one gets a fix of its
+  own, with the output as Evidence and the repair that broke it as origin; the second time the same
+  fix turns red the new fix waits on the user's decision.
 - **`/rite:run`**: starts `rite run` in the background from a session, asks the queued decisions when
   the run stops on them and starts it again; a finished phase, a finished cycle and a failed step are
   reported, never acted on. `rite run --dry-run --json` gives the `limits` in force.

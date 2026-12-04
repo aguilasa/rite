@@ -79,8 +79,13 @@ def main():
                 continue
             severity = sc.get("fix_on", {}).pop(t["id"], None)
             if severity:
-                fix = rite("new-fix", "--cycle", cycle, "--origin", t["id"], "--title", "found", "--severity",
-                           severity)["id"]
+                made = rite("new-fix", "--cycle", cycle, "--origin", t["id"], "--title", "found", "--severity",
+                            severity)
+                fix = made["id"]
+                if sc.get("verification"):  # what must exit 0 once the fix is in
+                    path = REPO / made["path"]
+                    path.write_text(path.read_text().replace(
+                        "<!-- Command(s) that turn red", f"```text\n$ {sc['verification']}\n```\n\n<!-- Command(s) that turn red"))
                 rite("mark-reviewed", t["id"], "--fixes", fix)
             else:
                 rite("mark-reviewed", t["id"])
@@ -92,6 +97,10 @@ def main():
                 rite("decision", "new", "--cycle", cycle, "--item", f["id"], "--block", "--kind", "defer",
                      "--question", "Out of scope: defer it?", "--option", "Fix now", "--option", "Defer")
                 continue
+            sc["closures"] = sc.get("closures", 0) + 1
+            if sc["closures"] == sc.get("green_at"):  # the repair that really repairs
+                (REPO / "held.txt").write_text("x\n")
+                git("add", "held.txt")
             work(f["id"], f"fix: {f['id']}")
             rite("finish", f["id"])
             if sc.get("refix", 0) > 0:  # the repair needs a repair

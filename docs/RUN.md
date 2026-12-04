@@ -64,6 +64,19 @@ The driver itself queues one decision: a fix more than `[run].max_fix_rounds` de
 is not retried. Its repairs keep needing repair; you choose between going on, deferring it, and
 fixing it by hand.
 
+## Repairs that did not hold
+
+A fix closed as `done` is not taken at its word. After a step that closes fixes, the driver runs the
+Verification of every closed fix that goes back to the same task (`rite verify`, no model). One that
+is red is a repair that did not hold, or one a later repair undid: it gets a fix of its own —
+`<FIX> is red again: its verification fails at HEAD` — with the commands and their output as
+Evidence, and the repair that broke it as origin, so `max_fix_rounds` counts it. The second time the
+same fix turns red, repairs are undoing each other: the new fix waits on your decision (go on, defer,
+by hand, or the criteria contradict each other). The verification of the repair of a repair failing is
+the first fix red once more, never a second problem. `[run].verify = false` turns this off.
+
+A Verification with no command gives no verdict (`none`): write one in every fix.
+
 Never done by a run: closing the cycle, a retro, a push (`[commit].push = "after-each-item"` is
 ignored inside a step), a deletion.
 

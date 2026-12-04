@@ -170,6 +170,38 @@ def cmd_reproduce(project: Project, args) -> int:
     return EXIT_OK if data["count"] else EXIT_FAIL
 
 
+def cmd_verify(project: Project, args) -> int:
+    cycle = project.resolve_cycle(args.cycle)
+    index = cycle.by_id()
+    fixes = [f for f in cycle.fixes if f.status == "done"]
+    if args.ids:
+        wanted = _ids(args.ids)
+        for item_id in wanted:
+            item = index.get(item_id)
+            if item is None or item.kind != "fix":
+                raise RiteError(f"{item_id} is not a fix of cycle {cycle.name}")
+            if item.status != "done":
+                raise RiteError(f"{item_id} has status {item.status!r}: verify is for fixes closed as done "
+                                "(an open one is measured by `rite reproduce`)")
+        fixes = [index[i] for i in wanted]
+    if args.task:
+        if args.task not in index:
+            raise RiteError(f"{args.task} is not an item of cycle {cycle.name}")
+        fixes = [f for f in fixes if (selection.root_of(f, index)[0] or f).id == args.task]
+    results = compose.verify(project, fixes, tail=args.tail, timeout=args.timeout)
+    red = [r["id"] for r in results if r["verdict"] == "red"]
+    lines = []
+    for r in results:
+        lines.append(f"{r['id']}: {r['verdict']}" + ("" if r["why"] == "ok" else f" ({r['why']})"))
+        for run in r["commands"]:
+            lines.append(f"  $ {run['command']}  -> " + ("TIMEOUT" if run["timed_out"] else f"exit {run['exit_code']}"))
+            if run["exit_code"] != 0:
+                lines += [f"    {line}" for line in run["output"].splitlines()]
+    _emit(args, {"cycle": cycle.name, "count": len(results), "red": red, "fixes": results},
+          "\n".join(lines) or "no fix closed as done")
+    return EXIT_FAIL if red else EXIT_OK
+
+
 def cmd_sweep(project: Project, args) -> int:
     data = compose.sweep(project, terms=_ids(args.terms), cycle_name=args.cycle, item_id=args.id)
     lines = []
@@ -878,6 +910,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=float, metavar="SECONDS",
                    help="kill a command (and its children) running longer; default [limits].reproduce_timeout_s")
     s.set_defaults(fn=cmd_reproduce)
+
+    s = sub.add_parser("verify", parents=[common],
+                       help="run the Verification of fixes closed as done; exit 1 when one is red again")
+    s.add_argument("ids", nargs="*", help="the fixes (default: every fix of the cycle closed as done)")
+    s.add_argument("--task", metavar="TASK", help="only the fixes that go back to this task")
+    s.add_argument("--tail", type=int, default=20, help="lines kept from a command that exits 0")
+    s.add_argument("--timeout", type=float, metavar="SECONDS",
+                   help="kill a command (and its children) running longer; default [limits].reproduce_timeout_s")
+    s.set_defaults(fn=cmd_verify)
 
     s = sub.add_parser("sweep", parents=[common], help="find stale mentions of what an item changed")
     s.add_argument("--terms", action="append", required=True, help="comma-separated or repeated")

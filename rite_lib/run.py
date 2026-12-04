@@ -22,9 +22,10 @@ import time
 import uuid
 from pathlib import Path
 
-from . import check as checkmod, decisions, gitutil, guard, ops, phase as phasemod, selection, state
+from . import check as checkmod, compose, decisions, gitutil, guard, ops, phase as phasemod, selection, state
 from .config import OPEN_FIX_STATUSES
 from .model import Cycle, Project, RiteError, display
+from . import markdown as mdmod
 from .stats import items_in
 
 RULES = Path(__file__).with_name("run_rules.md")
@@ -292,6 +293,96 @@ def audit(project: Project, before: dict[Path, str | None]) -> list[str]:
     return problems
 
 
+# --- repairs that did not hold ---------------------------------------------------------
+REGRESSION = " is red again: its verification fails at HEAD"
+
+
+def regression_title(fix_id: str) -> str:
+    return fix_id + REGRESSION
+
+
+def _subject(fix_id: str, index: dict) -> str:
+    """The fix a regression fix is about, followed to the first one: a repair of a repair of FIX-1 that
+    fails is FIX-1 red once more, not a new problem."""
+    seen = set()
+    while fix_id in index and index[fix_id].title.endswith(REGRESSION) and fix_id not in seen:
+        seen.add(fix_id)
+        fix_id = index[fix_id].title[:-len(REGRESSION)]
+    return fix_id
+
+
+def _regression_text(text: str, red: dict, breaker: str, titles) -> str:
+    block = ["```text"]
+    for r in red["commands"]:
+        block.append(f"$ {r['command']}")
+        block += [line for line in r["output"].splitlines()[-15:]
+                  if not line.lstrip().startswith(("$", "```", "~~~")) and not line.rstrip().endswith("\\")]
+        block.append("# exit " + ("timeout" if r["timed_out"] else str(r["exit_code"])))
+    block.append("```")
+    evidence = "\n".join(block)
+    placeholder = "```text\n$\n```"
+    text = (text.replace(placeholder, evidence, 1) if placeholder in text
+            else mdmod.append_to_section(text, titles("evidence"), evidence))
+    why = (f"{red['id']} was closed as done and its own verification does not pass." if breaker == red["id"] else
+           f"{red['id']} was closed as done, and its verification stopped passing once {breaker} was closed: "
+           f"the later repair undid the earlier one.")
+    text = mdmod.append_to_section(text, "Problem", why + " Found by `rite run`, which ran the commands below.")
+    green = "\n".join(["```text", *(f"$ {r['command']}" for r in red["commands"]), "```",
+                       f"Every command exits 0, and so does the verification of each closed fix of the "
+                       f"same task (`rite verify --task <task>`)."])
+    return mdmod.append_to_section(text, titles("verification"), green)
+
+
+def guard_regressions(project: Project, cycle: Cycle, closed: list[str]) -> dict:
+    """After fixes were closed: run again the Verification of every closed fix that goes back to the same
+    tasks. One that is red is a repair that did not hold, or that a later repair undid — it gets a fix
+    of its own, whose origin is the repair that broke it, so the depth of repairs on repairs counts it.
+    The second time the same fix turns red, repairs are undoing each other: the new fix waits on the user.
+    """
+    index = cycle.by_id()
+    root = lambda f: (selection.root_of(f, index)[0] or f).id  # noqa: E731
+    roots = {root(index[i]) for i in closed}
+    targets = [f for f in cycle.fixes if f.status == "done" and root(f) in roots]
+    results = compose.verify(project, targets)
+    opened, asked = [], []
+    reds: dict[str, dict] = {}
+    for r in results:
+        if r["verdict"] == "red":
+            reds.setdefault(_subject(r["id"], index), r)
+    for subject, measured in reds.items():
+        if subject not in index:
+            continue
+        red = {**measured, "id": subject}
+        title = regression_title(subject)
+        before = [f for f in cycle.fixes if f.title == title]
+        if any(f.status in OPEN_FIX_STATUSES for f in before):
+            continue  # already known, and waiting its turn
+        broken = index[red["id"]]
+        same_root = [i for i in closed if root(index[i]) == root(broken)]
+        breaker = same_root[-1] if same_root else red["id"]
+        fix = ops.new_fix(project, cycle, origin=breaker, title=title,
+                          severity=str(broken.fields.get("severity") or "medium"))
+        fix.path.write_text(_regression_text(fix.path.read_text(encoding="utf-8"), red, breaker,
+                                             project.section_titles), encoding="utf-8", newline="\n")
+        cycle = project.load_cycle(cycle.path, archived=cycle.archived)
+        ops.commit_new(project, cycle, cycle.by_id()[fix.id])
+        opened.append({"id": fix.id, "red": red["id"], "origin": breaker})
+        if before:
+            cycle = project.load_cycle(cycle.path, archived=cycle.archived)
+            d = decisions.new(
+                project, cycle, item_id=fix.id, block=True, kind="regression", source="rite run",
+                question=f"{red['id']} turned red {len(before) + 1} times: repairs of {root(broken)} undo each "
+                         "other. Go on?",
+                options=[KEEP_TRYING, "Defer the fix", "I will fix it by hand",
+                         "The criteria contradict each other: I will rewrite them"],
+                context=f"last broken by {breaker}; earlier: {', '.join(f.id for f in before)}")
+            asked.append(d["id"])
+        cycle = project.load_cycle(cycle.path, archived=cycle.archived)
+        index = cycle.by_id()
+    return {"ran": [{"id": r["id"], "verdict": r["verdict"]} for r in results], "opened": opened, "asked": asked,
+            "undecided": [r["id"] for r in results if r["verdict"] == "undecided"]}
+
+
 # --- the loop --------------------------------------------------------------------------
 def settings(project: Project, **overrides) -> dict:
     cfg = dict(project.cfg["run"])
@@ -344,6 +435,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
             say(f"[{len(steps) + 1}] {step['prompt']} — {step['why']}")
             before_print = fingerprint(project, cycle)
             heads = {root: gitutil.resolve(root, "HEAD") for root in _repos(project)}
+            done_before = {f.id for f in cycle.fixes if f.status == "done"}
             outcome = run_step(project, step, cfg)
             spent += float(outcome["cost_usd"] or 0)
             cycle = reload()
@@ -370,7 +462,21 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
             elif not record["changed"]:
                 stop = _stop("no-progress", f"{step['prompt']} changed nothing: the same step would run again")
             else:
-                continue
+                closed = [f.id for f in cycle.fixes if f.status == "done" and f.id not in done_before]
+                if not (closed and cfg["verify"]):
+                    continue
+                say(f"    verifying the closed fixes that go back to the same task(s) as {', '.join(closed)}")
+                heads = {root: gitutil.resolve(root, "HEAD") for root in _repos(project)}
+                found = guard_regressions(project, cycle, closed)
+                record["verify"] = found
+                _log(project, cycle, run_id, "verify", step=record["n"], **found)
+                for o in found["opened"]:
+                    say(f"    {o['red']} is red again: opened {o['id']} (origin {o['origin']})")
+                left = [p for p in audit(project, heads) if "uncommitted" in p]
+                if not left:
+                    continue
+                stop = _stop("audit", "the verification commands of " + ", ".join(r["id"] for r in found["ran"])
+                             + " left: " + "; ".join(left), problems=left)
             break
         _log(project, cycle, run_id, "stop", **{k: v for k, v in stop.items() if k != "kind"},
              steps=len(steps), cost_usd=round(spent, 4))

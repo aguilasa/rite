@@ -780,6 +780,49 @@ def reproduce(project: Project, *, fix_id: str | None, cycle_name: str | None, a
             "fixes": results}
 
 
+# --- verify --------------------------------------------------------------------
+def verification_commands(text: str, titles: list[str]) -> dict:
+    """What a fix says turns green once it is repaired: `$ ` lines of its fenced Verification, else the
+    code spans of its bullets. `why` is `ok`, `no_section`, `no_command`, `unterminated` or `unprompted`."""
+    found = markdown.first_section(text, titles)
+    if not found:
+        return {"heading": None, "why": "no_section", "commands": []}
+    commands, _, broken, unprompted = _shell_lines(found[1])
+    if broken or unprompted:
+        return {"heading": found[0], "why": "unterminated" if broken else "unprompted", "commands": []}
+    if not commands:
+        commands = [span.group(1).strip() for line in found[1].splitlines()
+                    if BULLET.match(line) for span in [CODE_SPAN.search(line)] if span]
+    return {"heading": found[0], "why": "ok" if commands else "no_command", "commands": commands}
+
+
+def verify(project: Project, fixes: list, *, tail: int = 20, timeout: float | None = None) -> list[dict]:
+    """Run the Verification of fixes already closed, at the current HEAD, and say what each shows.
+
+    Unlike Evidence, a Verification states its own verdict: green once the fix is in. So this one
+    judges — `green` (every command exits 0), `red` (one does not), `undecided` (a command could not
+    run as written, or was killed past the timeout) or `none` (nothing to run). A closed fix that is
+    red is a repair that did not hold, or one a later change undid."""
+    if timeout is None:
+        timeout = project.cfg["limits"]["reproduce_timeout_s"]
+    shell = project_shell(project)
+    cap = int(project.cfg["limits"]["inline_triage_max_output_kb"] * 1024) + 1
+    results = []
+    for fix in fixes:
+        found = verification_commands(fix.path.read_text(encoding="utf-8", errors="replace"),
+                                      project.section_titles("verification"))
+        where = project.work_dir(fix)
+        commands = [unpin_cli(c)[0] for c in found["commands"]]
+        runs = (_run_block(commands, where, tail, shell, timeout=timeout, cap_bytes=cap) if shell and commands
+                else [_run_one(c, where, tail=tail, shell=shell, timeout=timeout, cap_bytes=cap) for c in commands])
+        undecided = _undecidable(runs)["cannot_decide"]
+        verdict = ("none" if not runs else "undecided" if undecided
+                   else "green" if all(r["exit_code"] == 0 for r in runs) else "red")
+        results.append({"id": fix.id, "path": display(project.root, fix.path), "verdict": verdict,
+                        "why": found["why"], "heading": found["heading"], "commands": runs})
+    return results
+
+
 # --- sweep ---------------------------------------------------------------------
 def sweep_targets(project: Project, cycle: Cycle) -> list[Path]:
     """The documents a change can make stale: the cycle, its profile and pitfalls, the plans, and the

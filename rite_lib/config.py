@@ -94,10 +94,11 @@ DEFAULTS: dict = {
     # phase_gate: human — stop when a phase is finished and reviewed; auto — go on to the next
     # max_fix_rounds: a fix deeper than this in fixes on fixes is handed to the user, not retried
     # budget_usd / step_budget_usd: 0 is no limit; skip_permissions is for a throw-away machine only
+    # verify: after a step closes fixes, the Verification of every closed fix of the same task is run again
     "run": {"claude": "claude", "model": "", "model_execute": "", "model_review": "", "model_fix": "",
             "permission_mode": "acceptEdits", "allowed_tools": [], "skip_permissions": False,
             "claude_args": [], "phase_gate": "human", "max_steps": 40, "max_fix_rounds": 3,
-            "step_timeout_s": 2700, "budget_usd": 0, "step_budget_usd": 0},
+            "step_timeout_s": 2700, "budget_usd": 0, "step_budget_usd": 0, "verify": True},
 }
 
 ENUMS = {
@@ -258,8 +259,9 @@ def parse(root: Path, text: str) -> Config:
     for key in ("step_timeout_s", "budget_usd", "step_budget_usd"):
         if isinstance(run[key], bool) or not isinstance(run[key], (int, float)) or run[key] < 0:
             errors.append(f"[run].{key} must be a number >= 0")
-    if not isinstance(run["skip_permissions"], bool):
-        errors.append("[run].skip_permissions must be true or false")
+    for key in ("skip_permissions", "verify"):
+        if not isinstance(run[key], bool):
+            errors.append(f"[run].{key} must be true or false")
     for key in ("allowed_tools", "claude_args"):
         if not isinstance(run[key], list) or not all(isinstance(v, str) for v in run[key]):
             errors.append(f"[run].{key} must be a list of strings")
