@@ -116,9 +116,8 @@ def main() -> int:
             break
         prompt = {"execute": f"/rite:execute-batch {cycle} 3", "review": f"/rite:review {cycle}",
                   "fix": f"/rite:fix-all {cycle}"}.get(cmd)
-        blocked = re.search(r"/rite:execute (\S+) re-checks", suggestion.get("reason", ""))
-        if cmd == "execute" and blocked:
-            prompt = f"/rite:execute {cycle} {blocked.group(1)}"
+        if cmd == "execute" and suggestion.get("args") == [suggestion.get("id")]:  # a blocked task, named
+            prompt = f"/rite:execute {cycle} {suggestion['id']}"
         if not prompt:
             expect(False, f"autopilot: unexpected suggestion {suggestion}")
             break

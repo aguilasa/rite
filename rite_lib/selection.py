@@ -106,6 +106,17 @@ def next_fix(cycle: Cycle) -> Pick:
     return Pick(None, "no open fix")
 
 
+def phase_of(item: Item, index: dict[str, Item]) -> str | None:
+    """The phase an item belongs to: a task's own, a fix's through its origin chain (None: no root task)."""
+    seen: set[str] = set()
+    while item is not None and item.kind == "fix" and item.id not in seen:
+        seen.add(item.id)
+        item = index.get(str(item.fields.get("origin")))
+    if item is None or item.kind != "task" or item.fields.get("phase") is None:
+        return None
+    return str(item.fields.get("phase"))
+
+
 def _age(date_value, today: dt.date) -> int | None:
     try:
         return (today - dt.date.fromisoformat(str(date_value))).days
@@ -126,29 +137,34 @@ def summary(cycle: Cycle, *, review_age_days: int, today: dt.date | None = None)
     urgent = any(f.status != "blocked" and f.fields.get("severity") in ("critical", "high") for f in fixes)
     task_pick, fix_pick, review_pick = next_task(cycle), next_fix(cycle), next_review(cycle)
 
+    # (command, reason, the item the command acts on — None when it works a queue or the cycle)
     if urgent:
-        suggestion = ("fix", "critical/high fixes are open — fix before building on top of them")
+        suggestion = ("fix", "critical/high fixes are open — fix before building on top of them", fix_pick.item)
     elif aged or len(queue) >= 3:
         suggestion = ("review", f"review queue has {len(queue)} item(s)"
-                      + (f", {len(aged)} older than {review_age_days} days" if aged else ""))
+                      + (f", {len(aged)} older than {review_age_days} days" if aged else ""), review_pick.item)
     elif task_pick.item:
-        suggestion = ("execute", f"next task {task_pick.item.id} is ready")
+        suggestion = ("execute", f"next task {task_pick.item.id} is ready", task_pick.item)
     elif queue:
-        suggestion = ("review", "no task ready; review queue not empty")
+        suggestion = ("review", "no task ready; review queue not empty", review_pick.item)
     elif fix_pick.item:
-        suggestion = ("fix", "no task ready; open fixes remain")
+        suggestion = ("fix", "no task ready; open fixes remain", fix_pick.item)
     elif not cycle.tasks:
-        suggestion = ("plan-to-tasks", "cycle has no tasks")
+        suggestion = ("plan-to-tasks", "cycle has no tasks", None)
     elif all(t.status in ("done", "skipped") for t in cycle.tasks) and not fixes and not waiting:
-        suggestion = ("close-cycle", "every task done/skipped and reviewed, no open fix")
-    elif (blocked := [t.id for t in cycle.tasks if t.status == "blocked"]):
-        suggestion = ("execute", f"only blocked tasks remain ({', '.join(blocked)}); /rite:execute {blocked[0]} "
-                                 "re-checks the recorded cause and unblocks it if the cause is gone")
+        suggestion = ("close-cycle", "every task done/skipped and reviewed, no open fix", None)
+    elif (blocked := [t for t in cycle.tasks if t.status == "blocked"]):
+        ids = [t.id for t in blocked]
+        suggestion = ("execute", f"only blocked tasks remain ({', '.join(ids)}); /rite:execute {ids[0]} "
+                                 "re-checks the recorded cause and unblocks it if the cause is gone", blocked[0])
     elif waiting and all(t.status in ("done", "skipped") for t in cycle.tasks):
         suggestion = ("fix-all", f"only blocked fixes remain ({', '.join(waiting)}); /rite:fix-all re-runs "
-                                 "their unblocked_by and returns the ones that pass to the queue")
+                                 "their unblocked_by and returns the ones that pass to the queue", None)
     else:
-        suggestion = ("unblock", task_pick.reason)
+        suggestion = ("unblock", task_pick.reason, None)
+    command, reason, target = suggestion
+    # a blocked task is re-checked by naming it; every other command selects its own item in the cycle
+    named = command == "execute" and target is not None and target.status == "blocked"
 
     return {
         "cycle": cycle.name,
@@ -165,5 +181,9 @@ def summary(cycle: Cycle, *, review_age_days: int, today: dt.date | None = None)
         "next_task": task_pick,
         "next_review": review_pick,
         "next_fix": fix_pick,
-        "suggestion": {"command": suggestion[0], "reason": suggestion[1]},
+        # `id`, `phase` and `args` say the same as `reason` without prose: what a driver reads
+        "suggestion": {"command": command, "reason": reason,
+                       "id": target.id if target else None,
+                       "phase": phase_of(target, cycle.by_id()) if target else None,
+                       "args": [target.id] if named else [cycle.name]},
     }

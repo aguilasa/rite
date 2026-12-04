@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **`rite status --json` says its suggestion without prose**: besides `command` and `reason`, the
+  `suggestion` carries `id` (the item the command acts on, or null), `phase` (that item's; a fix's
+  is its root task's) and `args` (what the `/rite:` command takes: the cycle, or the blocked task to
+  re-check). A program driving a cycle no longer reads the blocked task out of the reason's text.
+
 ## [0.37.2] — 2026-12-02
 
 ### Fixed
