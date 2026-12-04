@@ -22,6 +22,12 @@ All notable changes to this project are documented here. Versions follow [SemVer
   carries the decisions about an item, `rite check` validates the file, the guard refuses hand edits
   of it, and a cycle does not close over an open decision.
 
+### Fixed
+
+- **A lock left by a crashed `rite` no longer stops every later command**: the lock on a state file
+  records the PID that holds it, and one whose process is gone is cleared instead of timing out with
+  "delete it" (Linux and macOS; elsewhere the message stands).
+
 ## [0.37.2] — 2026-12-02
 
 ### Fixed

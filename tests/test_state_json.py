@@ -56,6 +56,29 @@ class StateFileTest(unittest.TestCase):
                 state.edit(path, lambda data: data["fixes"].append({"id": "X"}))
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["fixes"], [])
 
+    @unittest.skipUnless(os.name == "posix", "the liveness probe is POSIX only")
+    def test_a_lock_left_by_a_dead_process_is_cleared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixes.json"
+            path.write_text('{"schema": 1, "fixes": []}', encoding="utf-8")
+            dead = subprocess.Popen([sys.executable, "-c", "pass"])
+            dead.wait()
+            path.with_name("fixes.json.lock").write_text(str(dead.pid), encoding="ascii")
+            with mock.patch.object(state, "LOCK_TIMEOUT_S", 0.1):
+                state.edit(path, lambda data: data["fixes"].append({"id": "X"}))
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["fixes"], [{"id": "X"}])
+            self.assertEqual([f.name for f in Path(tmp).iterdir()], ["fixes.json"])
+
+    @unittest.skipUnless(os.name == "posix", "the liveness probe is POSIX only")
+    def test_a_lock_held_by_a_live_process_stands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixes.json"
+            path.write_text('{"schema": 1, "fixes": []}', encoding="utf-8")
+            path.with_name("fixes.json.lock").write_text(str(os.getpid()), encoding="ascii")
+            with mock.patch.object(state, "LOCK_TIMEOUT_S", 0.1), \
+                    self.assertRaisesRegex(state.StateError, "held by another rite process"):
+                state.edit(path, lambda data: data["fixes"].append({"id": "X"}))
+
 
 class JsonStateTest(FixtureCase):
     def cyc(self) -> Path:

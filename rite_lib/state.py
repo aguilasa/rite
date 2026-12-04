@@ -77,6 +77,47 @@ def write(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def _alive(pid: int) -> bool:
+    """Whether a process with this PID exists. Only asked where signal 0 is a harmless probe."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # it exists and is not ours
+        return True
+    return True
+
+
+def _owner(lock: Path) -> int | None:
+    try:
+        return int(lock.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _clear_stale(lock: Path) -> bool:
+    """Remove a lock whose owner died; True when it is gone. A crashed `rite` used to leave its lock
+    for a person to delete, and every later command timed out on it. The lock is moved aside before it
+    is deleted, and put back if between the look and the move a live process took it."""
+    if os.name != "posix":
+        return False  # no probe that is safe there: the timeout message still tells the user
+    pid = _owner(lock)
+    if pid is None or _alive(pid):
+        return False
+    aside = lock.with_name(f"{lock.name}.{os.getpid()}.stale")
+    try:
+        os.rename(lock, aside)
+    except OSError:
+        return True  # someone else cleared it
+    taken = _owner(aside)
+    if taken is not None and taken != pid and _alive(taken):
+        with contextlib.suppress(OSError):
+            os.link(aside, lock)
+    with contextlib.suppress(OSError):
+        os.remove(aside)
+    return True
+
+
 @contextlib.contextmanager
 def locked(path: Path):
     lock = path.with_name(path.name + ".lock")
@@ -86,10 +127,13 @@ def locked(path: Path):
             fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
             break
         except FileExistsError:
+            if _clear_stale(lock):
+                continue
             if time.monotonic() > deadline:
                 raise StateError(f"{lock} is held by another rite process; if none is running, delete it")
             time.sleep(0.05)
     try:
+        os.write(fd, str(os.getpid()).encode("ascii"))
         os.close(fd)
         yield
     finally:
