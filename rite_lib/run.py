@@ -312,6 +312,8 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
         step = next_step(cycle, gate=cfg["phase_gate"], acked=acked, only_phase=only_phase)
         return {"cycle": cycle.name, "dry_run": True, "next": step, "steps": [], "cost_usd": 0.0,
                 "stop": _stop("dry-run", "nothing was run"),
+                "limits": {k: cfg[k] for k in ("max_steps", "budget_usd", "step_budget_usd", "max_fix_rounds",
+                                               "phase_gate", "step_timeout_s")},
                 "command": command_line(project, step, cfg) if step["kind"] == "step" else None}
     run_id = uuid.uuid4().hex[:8]
     steps: list[dict] = []

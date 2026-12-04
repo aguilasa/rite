@@ -12,6 +12,9 @@ rite run my-cycle --phase 2     # only that phase
 rite run my-cycle --log         # what past runs did
 ```
 
+From a session, `/rite:run [cycle]` starts the same run in the background, asks you its queued
+decisions when it stops on them and starts it again; the conversation holds only what the run reports.
+
 Each step is a fresh session: the context of one never grows into the next, and a run that stops
 resumes from the state, not from a transcript.
 

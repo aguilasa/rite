@@ -155,6 +155,7 @@ the product's: [split layout](docs/CONCEPTS.md#split-layout).
 | `/rite:review-phase <cycle> <phase>` | a finished phase as a whole: regressions, contradictions, plan left out; opens fixes and tasks |
 | `/rite:fix [cycle] [ID]` | reproduce evidence, repair, sweep |
 | `/rite:fix-all [cycle]` | inline triage (agents only for the residue), then repairs in waves |
+| `/rite:run [cycle] [--phase P]` | drive the cycle in the background, one headless session per step; brings you only the decisions |
 | `/rite:decide [cycle]` | answer the questions a run queued for the user; unblocks their items |
 | `/rite:board [--restart]` | live, read-only board of the cycles in the browser; one per repository, replaced when an older rite serves it |
 | `/rite:delete [cycle] <ID>` | remove a task or fix created by mistake (never worked on); its ID is not reused |
@@ -167,7 +168,7 @@ Details: [docs/COMMANDS.md](docs/COMMANDS.md) · concepts: [docs/CONCEPTS.md](do
 
 ### A cycle driven for you
 
-`rite run <cycle>` (the CLI, from a terminal) runs that loop without you typing each command:
+`rite run <cycle>` (the CLI, from a terminal; `/rite:run` from a session) runs that loop without you typing each command:
 per phase, execute, review, fix until nothing is left, then the phase as a whole — one fresh
 headless session per step. It stops when a phase is finished and reviewed, when the only thing
 left is a question for you (`/rite:decide`), or when a step leaves something wrong.

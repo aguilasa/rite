@@ -22,6 +22,9 @@ All notable changes to this project are documented here. Versions follow [SemVer
   carries the decisions about an item, `rite check` validates the file, the guard refuses hand edits
   of it, and a cycle does not close over an open decision.
 
+- **`/rite:run`**: starts `rite run` in the background from a session, asks the queued decisions when
+  the run stops on them and starts it again; a finished phase, a finished cycle and a failed step are
+  reported, never acted on. `rite run --dry-run --json` gives the `limits` in force.
 - **`rite run <cycle>` drives a cycle**: per phase, `execute-phase`, `review-all`, `fix-all` while
   fixes remain, then `review-phase` — each in a headless session of its own, the state read again
   between steps ([docs/RUN.md](docs/RUN.md)). It stops when a phase is finished and reviewed

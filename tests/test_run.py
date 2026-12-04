@@ -93,6 +93,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(res["command"][:3], [str(FAKE), "-p", "/rite:execute-phase alpha 1"])
         self.assertIn("--permission-mode", res["command"])
         self.assertNotIn("--dangerously-skip-permissions", res["command"])
+        self.assertEqual((res["limits"]["max_steps"], res["limits"]["phase_gate"]), (40, "human"))
         self.assertEqual(self.calls(), [])
 
     # --- where it stops ----------------------------------------------------------------
