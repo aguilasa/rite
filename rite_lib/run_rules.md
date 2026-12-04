@@ -11,6 +11,8 @@ This session is one step of `rite run`: a program drives the cycle and nobody ca
   --option "<A>" --option "<B>" --recommended "<A>" --context "<the measured reason>" --source
   "<this command>"`, then go on with the other items. Without an item the question blocks nothing:
   leave out `--item` and `--block`.
+- A finding you drop (no runnable evidence, a duplicate, out of the item's scope) is recorded, not
+  lost: `rite run <cycle> --note "<the finding and why it was dropped>" --kind dropped --item <ID>`.
 - `rite context <ID>` may carry decisions already answered about the item: follow the answer.
 - Never push, never `--force`, never bypass a hook. Leave the working tree clean: what is not
   committed is lost to the next step.

@@ -104,6 +104,23 @@ output it gives after is `weak`; the run goes on, and lists the task as **worth 
 stops, so the gate of a phase points you at the few tasks to read. `rite check` warns, before the
 work, of a criterion that names no command or file at all. `[run].control = false` turns this off.
 
+## Where to look, and what reviews let through
+
+A run stops at the gate of a phase with a short list, not with "read everything":
+
+- **worth a look** — the done tasks `rite risk` scores 3 or more, with the reasons: lines changed,
+  files outside the declared list, repairs on repairs, fixes found after the task's review, criteria
+  green before the work, a large change its review found nothing in. Counted from git and the state;
+  it ranks, it does not judge.
+- **dropped findings** — what a step left out for lack of runnable evidence, recorded with
+  `rite run <cycle> --note … --kind dropped` instead of vanishing with the session.
+- `[run].second_review = true` gives each task worth a look one more review, told to look where the
+  first did not; what it finds is opened as fixes and repaired before the phase is reviewed.
+
+`rite stats` gives the number that says whether the automatic reviews can be trusted: **escapes**,
+the fixes opened on a task after its review, over the reviews measured. Start with
+`phase_gate = "human"`; relax it when that rate stays low.
+
 ## Repairs that did not hold
 
 A fix closed as `done` is not taken at its word. After a step that closes fixes, the driver runs the

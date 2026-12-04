@@ -71,6 +71,26 @@ def _log(project: Project, cycle: Cycle, run_id: str, event: str, **data) -> dic
     return entry
 
 
+def weak_criteria(project: Project, cycle: Cycle) -> dict[str, list[str]]:
+    """Per task, the criteria `rite control` found green before the work, as the runs recorded them."""
+    return {str(e.get("id")): list(e["weak"]) for e in read_journal(project, cycle)
+            if e.get("event") == "control" and e.get("weak")}
+
+
+def note(project: Project, cycle: Cycle, text: str, *, kind: str = "note", item: str | None = None) -> dict:
+    """What a step wants a person to read later and the state has no place for: a finding it dropped
+    for lack of evidence, an assumption. Kept in the journal, shown when the run stops."""
+    text = " ".join(text.split())
+    if not text:
+        raise RiteError("a note needs its text")
+    return _log(project, cycle, os.environ.get("RITE_RUN_ID", "-"), "note", kind=kind, item=item, text=text)
+
+
+def notes(project: Project, cycle: Cycle, kind: str | None = None) -> list[dict]:
+    return [e for e in read_journal(project, cycle)
+            if e.get("event") == "note" and (kind is None or e.get("kind") == kind)]
+
+
 @contextlib.contextmanager
 def run_lock(project: Project, cycle: Cycle):
     """One driver per cycle. Two would pick the same item and commit over each other."""
@@ -351,7 +371,7 @@ def allow_list(project: Project, cycle: Cycle | None = None) -> list[str]:
 def command_line(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None) -> list[str]:
     kind = {"execute": "execute", "execute-phase": "execute", "execute-batch": "execute",
             "review-all": "review", "review": "review", "review-phase": "review"}.get(step["command"], "fix")
-    cmd = [str(cfg["claude"]), "-p", step["prompt"], "--output-format", "json",
+    cmd = [str(cfg["claude"]), "-p", step.get("full_prompt") or step["prompt"], "--output-format", "json",
            "--append-system-prompt", RULES.read_text(encoding="utf-8")]
     model = str(cfg.get(f"model_{kind}") or cfg["model"] or "")
     if kind == "fix" and cfg["model_escalate"] and cycle is not None:
@@ -418,10 +438,10 @@ def step_env(cfg: dict) -> dict:
             if k in keep or k.startswith(OWN) or not any(word in k.upper() for word in SECRET)}
 
 
-def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None) -> dict:
+def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None, run_id: str = "-") -> dict:
     cmd = command_line(project, step, cfg, cycle)
     started = time.monotonic()
-    env = {**step_env(cfg), "RITE_RUN": "1", "RITE_HOME": str(ops.PLUGIN_ROOT)}
+    env = {**step_env(cfg), "RITE_RUN": "1", "RITE_RUN_ID": run_id, "RITE_HOME": str(ops.PLUGIN_ROOT)}
     try:
         proc = subprocess.run(cmd, cwd=project.root, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", stdin=subprocess.DEVNULL, env=env,
@@ -551,6 +571,42 @@ def guard_regressions(project: Project, cycle: Cycle, closed: list[str]) -> dict
         index = cycle.by_id()
     return {"ran": [{"id": r["id"], "verdict": r["verdict"]} for r in results], "opened": opened, "asked": asked,
             "undecided": [r["id"] for r in results if r["verdict"] == "undecided"]}
+
+
+# --- a second pair of eyes -------------------------------------------------------------
+SECOND = """Second review {cycle} {task}
+
+You are one step of `rite run`. {task} of cycle {cycle} was already reviewed once; that review {first}.
+It scored as worth a second look: {why}.
+
+Review it again with the `rite:rite-reviewer` agent, the way /rite:review builds its payload
+(`rite context {task} --json`), and tell the agent this is a second, adversarial pass: assume the first
+review missed something and look where it did not — error paths, inputs outside the examples the
+criteria use, what the diff changed beyond what the criteria measure, files outside the declared list.
+Rerunning the criteria the first review ran proves nothing.
+
+For each finding whose evidence is a command that fails now: `rite new-fix --cycle {cycle} --origin
+{task} --title "<title>" --severity <critical|high|medium|low> --json`, fill its Problem, Evidence
+(fenced `$ ` commands with their output) and Verification, then `rite commit-new <FIX>`. A finding
+without runnable evidence is dropped and recorded: `rite run {cycle} --note "<finding>" --kind dropped
+--item {task}`. Do not mark the task reviewed again and do not repair anything.
+End with: `rite run {cycle} --note "second review: <N> fix(es) opened" --kind second-review --item {task}`."""
+
+
+def second_review(project: Project, cycle: Cycle, weak: dict[str, list[str]], done: set[str]) -> dict | None:
+    """The next reviewed task that scores worth a look and had no second review yet."""
+    from . import risk
+    for r in risk.cycle_risk(project, cycle, weak)["tasks"]:
+        task = cycle.by_id()[r["id"]]
+        if r["score"] < risk.LOOK or r["id"] in done or task.fields.get("reviewed_on") in (None, "pending"):
+            continue
+        found = [f.id for f in cycle.fixes if str(f.fields.get("origin")) == r["id"]]
+        prompt = SECOND.format(cycle=cycle.name, task=r["id"], why="; ".join(r["reasons"]),
+                               first=f"opened {', '.join(found)}" if found else "found nothing")
+        return {"kind": "step", "command": "second-review", "args": [cycle.name, r["id"]], "phase": r["phase"],
+                "why": f"{r['id']} scores {r['score']}: {'; '.join(r['reasons'])}", "recheck": False,
+                "prompt": prompt.splitlines()[0], "full_prompt": prompt, "optional": True}
+    return None
 
 
 # --- evidence that comes and goes ------------------------------------------------------
@@ -736,6 +792,13 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 say(f"  asked {d['id']}: {d['question']}")
             cycle = reload()
             step = next_step(cycle, gate=cfg["phase_gate"], acked=acked, tried=tried, only_phase=only_phase)
+            if cfg["second_review"] and (step["kind"] == "stop" and step["reason"] in ("gate", "done", "phase-done")
+                                         or step.get("command") == "review-phase"):
+                seen = {str(e.get("item")) for e in read_journal(project, cycle)
+                        if e.get("event") == "second-review"}
+                again = second_review(project, cycle, weak_criteria(project, cycle), seen)
+                if again:
+                    step = again
             if step["kind"] == "stop":
                 stop = step
                 break
@@ -753,19 +816,23 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 break
             if step["recheck"]:  # one look per run: a second finds what the first did
                 tried.update(i.id for i in cycle.items if i.status == "blocked")
-            say(f"[{len(steps) + 1}] {step['prompt']} — {step['why']}")
+            label = step["prompt"]
+            say(f"[{len(steps) + 1}] {label} — {step['why']}")
+            if step["command"] == "second-review":  # asked once, whatever it finds
+                _log(project, cycle, run_id, "second-review", item=step["args"][1])
             before_print = fingerprint(project, cycle)
             heads = {root: gitutil.resolve(root, "HEAD") for root in _repos(project)}
             done_before = {i.id for i in cycle.items if i.status == "done"}
             fixes_before = {f.id for f in cycle.fixes}
             load_before = {k: v["open"] for k, v in selection.fix_load(cycle).items()}
-            outcome = run_step(project, step, cfg, cycle)
+            outcome = run_step(project, step, cfg, cycle, run_id)
             spent += float(outcome["cost_usd"] or 0)
             by_phase[str(step["phase"])] = by_phase.get(str(step["phase"]), 0.0) + float(outcome["cost_usd"] or 0)
             cycle = reload()
             findings = [str(f) for f in checkmod.run(project, [cycle], quick=True) if f.level == "error"]
             problems = audit(project, heads)
-            record = {"n": len(steps) + 1, **{k: step[k] for k in ("command", "args", "phase", "why", "prompt")},
+            record = {"n": len(steps) + 1, **{k: step[k] for k in ("command", "args", "phase", "why")},
+                      "prompt": label,
                       **outcome, "changed": fingerprint(project, cycle) != before_print,
                       "check_errors": findings, "audit": problems}
             steps.append(record)
@@ -789,6 +856,8 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 stop = _stop("permission", f"{step['prompt']} was denied {len(outcome['denied'])} call(s) and changed "
                              f"nothing — first: {outcome['denied'][0]}. Allow what is safe in [run].allowed_tools "
                              "(`rite permissions` lists what a step is given)", denied=outcome["denied"])
+            elif not record["changed"] and step.get("optional"):
+                continue  # a second review that finds nothing changes nothing, and that is an answer
             elif not record["changed"]:
                 stop = _stop("no-progress", f"{step['prompt']} changed nothing: the same step would run again")
             else:
@@ -840,12 +909,13 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
         _log(project, cycle, run_id, "stop", **{k: v for k, v in stop.items() if k != "kind"},
              steps=len(steps), cost_usd=round(spent, 4))
     cycle = reload()
-    look_at = {}
-    for e in read_journal(project, cycle):
-        if e.get("event") == "control" and e.get("weak"):
-            look_at[str(e.get("id"))] = {"id": e.get("id"), "why": "criteria that passed before the work",
-                                         "criteria": e["weak"]}
-    result = {"cycle": cycle.name, "run": run_id, "look_at": list(look_at.values()), "dry_run": False,
+    from . import risk
+    weak = weak_criteria(project, cycle)
+    scored = risk.cycle_risk(project, cycle, weak)["tasks"]
+    look_at = [{"id": r["id"], "score": r["score"], "why": "; ".join(r["reasons"]), "criteria": weak.get(r["id"], [])}
+               for r in scored if r["score"] >= risk.LOOK or r["id"] in weak]
+    result = {"cycle": cycle.name, "run": run_id, "look_at": look_at, "dropped": notes(project, cycle, "dropped"),
+              "dry_run": False,
               "steps": steps, "stop": stop,
               "ok": stop["reason"] in CLEAN_STOPS, "cost_usd": round(spent, 4),
               "open_decisions": [d["id"] for d in decisions.open_of(cycle)],
@@ -874,7 +944,10 @@ def render(result: dict) -> str:
     if result.get("notify_error"):
         lines.append(result["notify_error"])
     for item in result.get("look_at") or []:
-        lines.append(f"worth a look: {item['id']} — {item['why']}: " + "; ".join(item["criteria"]))
+        lines.append(f"worth a look: {item['id']} — {item['why']}"
+                     + (": " + "; ".join(item["criteria"]) if item["criteria"] else ""))
+    for note in result.get("dropped") or []:
+        lines.append(f"dropped finding ({note.get('item') or '—'}): {note.get('text')}")
     wt = result.get("worktree")
     if wt:
         lines.append(f"ran in {wt['path']} on {wt['branch']}: {wt['ahead']} commit(s) not here yet — {wt['land']}")

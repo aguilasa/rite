@@ -41,7 +41,8 @@ and never repair what a run left wrong unless the user asks.
 
 ## Report
 
-At most 15 lines: `look_at` first when it is not empty (the tasks whose criteria measure nothing) ·
+At most 15 lines: `look_at` first when it is not empty (the tasks worth reading, with why) and `dropped` (findings a
+step left out) ·
 steps run (command, seconds, `nothing changed` where so) · cost · decisions asked
 with their answers · `stopped:` reason and detail · `next:` one command.
 

@@ -323,6 +323,8 @@ def _create(project: Project, cycle: Cycle, kind: str, item_id: str, path: Path,
         raise RiteError(f"template for a {kind}: {exc}") from exc
     if repo:
         fields["repo"] = repo
+    if kind == "fix":  # when it was found: a fix opened after its task was reviewed escaped that review
+        fields["opened_at"] = now()
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
     state_path = cycle.progress_state_path if kind == "task" else cycle.fixes_state_path
@@ -613,7 +615,7 @@ def mark_reviewed(project: Project, cycle: Cycle, item: Item, *, fixes: list[str
     date = date or dt.date.today().isoformat()
     head = _head(project, item)
     log = f"- **Reviewed** ({date}) at `{head}`: " + (", ".join(fixes) if fixes else "no finding")
-    updates = {"reviewed_on": date, "review_commit": head}
+    updates = {"reviewed_on": date, "review_commit": head, "reviewed_at": now()}
     spent = _seconds(item.fields.get("review_started_at"), now())
     if spent is not None:
         updates["review_s"] = spent

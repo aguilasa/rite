@@ -512,6 +512,10 @@ def cmd_run(project: Project, args) -> int:
                         + str(e.get("prompt") or e.get("detail") or e.get("id") or "") for e in entries)
               or f"no run of {cycle.name} is recorded")
         return EXIT_OK
+    if args.note:
+        entry = runmod.note(project, cycle, args.note, kind=args.kind, item=args.item)
+        _emit(args, entry, f"noted ({entry['kind']}): {entry['text']}")
+        return EXIT_OK
     if args.land:
         data = runmod.land(project, cycle)
         _emit(args, data, f"landed {data['landed']} commit(s) of {data['branch']}" if data["landed"]
@@ -521,6 +525,14 @@ def cmd_run(project: Project, args) -> int:
                         phase_gate=args.gate, budget_usd=args.budget, worktree=args.worktree)
     _emit(args, result, runmod.render(result))
     return EXIT_OK if result["stop"]["reason"] in runmod.CLEAN_STOPS else EXIT_FAIL
+
+
+def cmd_risk(project: Project, args) -> int:
+    from . import risk, run as runmod
+    cycle = project.resolve_cycle(args.name or args.cycle)
+    data = risk.cycle_risk(project, cycle, runmod.weak_criteria(project, cycle), _phases_arg(cycle, args))
+    _emit(args, data, risk.render(data))
+    return EXIT_OK
 
 
 def cmd_permissions(project: Project, args) -> int:
@@ -1118,11 +1130,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--budget", type=float, help="override [run].budget_usd")
     s.add_argument("--worktree", action=argparse.BooleanOptionalAction, default=None,
                    help="run in a checkout of its own on the branch rite/run-<cycle> (override [run].worktree)")
+    s.add_argument("--note", metavar="TEXT", help="record a line in the run's journal instead of running")
+    s.add_argument("--kind", default="note", help="with --note: its kind (`dropped` for a finding left out)")
+    s.add_argument("--item", help="with --note: the item it is about")
     s.add_argument("--land", action="store_true",
                    help="fast-forward this branch to the run's branch instead of running")
     s.add_argument("--log", action="store_true", help="print the journal of past runs instead of running")
     s.add_argument("--tail", type=int, default=30, help="with --log: the last N entries")
     s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("risk", parents=[common],
+                       help="the done tasks of a cycle ordered by what makes a review miss (read-only)")
+    s.add_argument("name", nargs="?", help="the cycle")
+    s.add_argument("--phase", action="append", help="only this phase (repeatable)")
+    s.set_defaults(fn=cmd_risk)
 
     s = sub.add_parser("permissions", parents=[common],
                        help="the tool rules a step of `rite run` is given, generated from the repository")

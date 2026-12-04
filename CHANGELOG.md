@@ -38,6 +38,15 @@ All notable changes to this project are documented here. Versions follow [SemVer
   the run (`anomaly`, `[run].anomaly_factor`); `[run].notify` runs a command when the run stops.
 - **A step's environment**: variables that look like secrets are not passed to a step
   (`[run].env_strip`, `env_keep`); `[run].sandbox` starts it with Claude Code's Bash sandbox.
+- **`rite risk [cycle]`**: the done tasks ordered by what makes a review miss — lines changed, files
+  outside the declared list, repairs on repairs, fixes found after the review, criteria green before
+  the work. `rite run` lists the ones scoring 3 or more as worth a look when it stops, with the findings
+  its steps dropped (`rite run --note … --kind dropped`), and with `[run].second_review` gives each one
+  more review before the phase is reviewed.
+- **`rite stats` counts escapes and what runs cost**: `escapes` — fixes opened on a task after its
+  review, over the reviews measured (new fixes record `opened_at`, reviews `reviewed_at`); `runs` —
+  steps, cost, cost per closed item, and what bought nothing (unchanged steps, failed steps, rounds of
+  fixes past a phase's first).
 - **`rite control <task>`**: runs a done task's criteria at the commit before its work and at the
   work commit, each in an exported copy. A criterion green before the work with the same output is
   `weak`: it would have passed with nothing done. `rite run` does it for every task a step closes

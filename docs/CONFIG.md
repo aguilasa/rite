@@ -271,6 +271,7 @@ Statuses and severities are fixed, not configurable:
 | `claude_args` | `["--strict-mcp-config"]` | more arguments, appended as written; the default starts a step without the user's MCP servers (measured at over half of a step's cost) |
 | `phase_gate` | `"human"` | `human`: stop when a phase is finished and reviewed, until run again; `auto`: go on |
 | `max_steps` | `40` | steps of one run; `0` runs none |
+| `second_review` | `false` | a reviewed task that `rite risk` scores worth a look gets one more review step, told to look where the first did not, before its phase is reviewed as a whole; costs one session per such task |
 | `control` | `true` | after a step closes tasks, run their done criteria at the commit before the work (`rite control`); a criterion that passed there already is listed as worth a look when the run stops |
 | `verify` | `true` | after a step closes fixes, run the Verification of every closed fix of the same task; a red one gets a fix of its own ([RUN.md](RUN.md#repairs-that-did-not-hold)) |
 | `max_minor_rounds` | `1` | a `medium` or `low` fix deeper than this in fixes on fixes is queued for the user: from the second round on, only `critical` and `high` are retried alone; `0`: same limit as the others |

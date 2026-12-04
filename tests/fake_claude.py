@@ -42,8 +42,10 @@ def state(cycle, name):
 def main():
     scenario_file = os.environ.get("FAKE_CLAUDE")
     sc = json.loads(Path(scenario_file).read_text()) if scenario_file else {}
-    prompt = sys.argv[sys.argv.index("-p") + 1]
+    prompt = sys.argv[sys.argv.index("-p") + 1].splitlines()[0]
     command, *args = prompt.removeprefix("/rite:").split()
+    if command == "Second":  # "Second review <cycle> <task>": a prompt of the driver's own, not a command
+        command, args = "second-review", args[1:]
     sc.setdefault("calls", []).append(prompt)
     cycle = args[0]
     done = lambda s: s in ("done", "skipped", "stale", "deferred")  # noqa: E731
@@ -113,6 +115,10 @@ def main():
                 new = rite("new-fix", "--cycle", cycle, "--origin", f["id"], "--title", "again", "--severity",
                            "low")["id"]
                 rite("commit-new", new)
+    elif command == "second-review":
+        if args[1] in sc.get("second_finds", []):
+            new = rite("new-fix", "--cycle", cycle, "--origin", args[1], "--title", "missed", "--severity", "high")["id"]
+            rite("commit-new", new)
     elif command == "review-phase":
         folder = REPO / rite("resolve-cycle", cycle)["path"]
         (folder / f"phase-{args[1]}-review.md").write_text(f"# Phase {args[1]} review\n\nNothing found.\n")

@@ -232,6 +232,58 @@ class RunTest(unittest.TestCase):
                          [("ALP-TASK-01", ["`test -f rite.toml` is there"])])
         self.assertEqual(res["steps"][0]["weak_criteria"][0]["id"], "ALP-TASK-01")
 
+    # --- what the runs leave to read ---------------------------------------------------
+    def test_a_dropped_finding_is_kept_and_shown_when_the_run_stops(self):
+        self.given()
+        code, _, _ = self.fx.rite("run", "alpha", "--note", "slugify  may loop on empty input: no evidence",
+                                  "--kind", "dropped", "--item", "ALP-TASK-01")
+        self.assertEqual(code, 0)
+        res = self.run_cycle()
+        self.assertEqual([(n["item"], n["text"]) for n in res["dropped"]],
+                         [("ALP-TASK-01", "slugify may loop on empty input: no evidence")])
+
+    def test_stats_count_what_the_runs_spent_and_what_reviews_let_through(self):
+        self.configure("max_minor_rounds = 0\n")
+        self.given(fix_on={"ALP-TASK-01": "high"}, refix=1)
+        self.run_cycle()
+        runs = json.loads(self.fx.rite("stats", "alpha", "--json")[1])["runs"]
+        self.assertEqual((runs["steps"], runs["cost_usd"], runs["extra_fix_rounds"], runs["wasted_usd"]),
+                         (5, 2.5, 1, 0.5))
+        # a fix found once the task was reviewed: that review let it through
+        with mock.patch.dict(os.environ, {"RITE_NOW": "2099-01-01T00:00:00+00:00"}):
+            late = json.loads(self.fx.rite("new-fix", "--cycle", "alpha", "--origin", "ALP-TASK-02", "--title",
+                                           "late", "--severity", "low", "--json")[1])["id"]
+        stats = json.loads(self.fx.rite("stats", "alpha", "--json")[1])
+        self.assertEqual((stats["escapes"]["fixes"], stats["escapes"]["reviews_measured"]), ([late], 2))
+        risk = json.loads(self.fx.rite("risk", "alpha", "--json")[1])
+        first = risk["tasks"][0]
+        self.assertEqual(first["id"], "ALP-TASK-02")
+        self.assertTrue(any("found after its review" in r for r in first["reasons"]))
+        self.assertEqual(risk["look_at"], ["ALP-TASK-02"])
+
+    def test_a_task_worth_a_look_is_reviewed_a_second_time_once(self):
+        self.configure("second_review = true\n")
+        task = next(self.cyc.glob("01-*.md"))
+        task.write_text(task.read_text(encoding="utf-8").replace("- [ ] it works", "- [ ] `test -f rite.toml` is there"),
+                        encoding="utf-8")
+        self.fx.git("commit", "-q", "-am", "docs: criterion")  # weak, and no declared files: worth a look
+        self.given(second_finds=["ALP-TASK-01"])
+        res = self.run_cycle()
+        self.assertEqual(self.calls(), ["/rite:execute-phase alpha 1", "/rite:review-all alpha",
+                                        "Second review alpha ALP-TASK-01", "/rite:fix-all alpha",
+                                        "/rite:review-phase alpha 1"])
+        self.assertEqual((res["stop"]["reason"], self.status("FIX-ALP-001*")), ("gate", "done"))
+
+    def test_a_second_review_that_finds_nothing_is_an_answer(self):
+        self.configure("second_review = true\n")
+        task = next(self.cyc.glob("01-*.md"))
+        task.write_text(task.read_text(encoding="utf-8").replace("- [ ] it works", "- [ ] `test -f rite.toml` is there"),
+                        encoding="utf-8")
+        self.fx.git("commit", "-q", "-am", "docs: criterion")
+        self.given()
+        res = self.run_cycle()
+        self.assertEqual((res["stop"]["reason"], self.calls().count("Second review alpha ALP-TASK-01")), ("gate", 1))
+
     # --- a checkout of its own ---------------------------------------------------------
     def in_worktree(self):
         cache = self.root.parent / f"{self.root.name}-cache"

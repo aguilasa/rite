@@ -84,7 +84,14 @@ def cycle_stats(project: Project, cycle: Cycle, phases: list[str] | None = None)
         if origin is not None:
             by_phase.setdefault(str(origin.fields.get("phase")), {"tasks": 0, "fixes": 0})["fixes"] += 1
     log_titles = project.section_titles("execution_log")
+    from . import risk  # risk reads selection, which reads this module's callers
+    measured = [t for t in tasks if t.fields.get("reviewed_at")]
+    escapes = [f.id for f in fixes if (root := root_task(f, index)) is not None and risk.escaped(f, root)]
     return {
+        # fixes opened after the review of the task they go back to: what reviews let through
+        "escapes": {"fixes": escapes, "reviews_measured": len(measured),
+                    "rate": round(len(escapes) / len(measured), 2) if measured else None},
+        "runs": _runs(project, cycle),
         "cycle": cycle.name,
         "path": display(project.root, cycle.path),
         "archived": cycle.archived,
@@ -112,6 +119,35 @@ def cycle_stats(project: Project, cycle: Cycle, phases: list[str] | None = None)
     }
 
 
+def _runs(project: Project, cycle: Cycle) -> dict | None:
+    """What `rite run` spent on the cycle, and what of it bought nothing: steps that changed nothing,
+    rounds of fixes past a phase's first, steps that ended in a failure."""
+    from . import run as runmod  # run reads this module
+    try:
+        entries = runmod.read_journal(project, cycle)
+    except Exception:  # noqa: BLE001 — a journal that cannot be read is no reason to refuse the numbers
+        return None
+    steps = [e for e in entries if e.get("event") == "step"]
+    if not steps:
+        return None
+    cost = lambda es: round(sum(float(e.get("cost_usd") or 0) for e in es), 2)  # noqa: E731
+    unchanged = [e for e in steps if not e.get("changed")]
+    failed = [e for e in steps if e.get("is_error") or e.get("timed_out")]
+    seen, extra = set(), []
+    for e in steps:
+        if e.get("command") != "fix-all":
+            continue
+        (extra.append(e) if e.get("phase") in seen else seen.add(e.get("phase")))
+    closed = sum(i.status in CLOSED_FIX_STATUSES for i in cycle.items)
+    wasted = {id(e): e for e in (*unchanged, *failed, *extra)}.values()
+    return {"runs": len({e.get("run") for e in entries}), "steps": len(steps), "cost_usd": cost(steps),
+            "seconds": round(sum(float(e.get("seconds") or 0) for e in steps)),
+            "unchanged_steps": len(unchanged), "failed_steps": len(failed), "extra_fix_rounds": len(extra),
+            "wasted_usd": cost(list(wasted)),
+            "usd_per_closed_item": round(cost(steps) / closed, 2) if closed else None,
+            "decisions_asked": sum(e.get("event") == "decision" for e in entries)}
+
+
 def render_text(s: dict) -> str:
     t, f = s["tasks"], s["fixes"]
     lines = [
@@ -131,6 +167,17 @@ def render_text(s: dict) -> str:
         d = s["durations"][key]
         lines.append(f"  {label} time: median {_clock(d['median'])}, max {_clock(d['max'])}, "
                      f"total {_clock(d['total'])} over {d['measured']} measured")
+    e = s["escapes"]
+    if e["reviews_measured"]:
+        lines.append(f"  escapes: {len(e['fixes'])} fix(es) found after the review of their task, over "
+                     f"{e['reviews_measured']} reviews (rate {e['rate']})"
+                     + (f": {', '.join(e['fixes'])}" if e["fixes"] else ""))
+    r = s["runs"]
+    if r:
+        lines.append(f"  rite run: {r['steps']} step(s) in {r['runs']} run(s), ${r['cost_usd']:.2f}, "
+                     f"${r['usd_per_closed_item']} per closed item; bought nothing: ${r['wasted_usd']:.2f} "
+                     f"({r['unchanged_steps']} unchanged, {r['failed_steps']} failed, "
+                     f"{r['extra_fix_rounds']} extra round(s) of fixes)")
     if s["items_without_log"]:
         lines.append("  closed without execution log: " + ", ".join(s["items_without_log"]))
     return "\n".join(lines)
