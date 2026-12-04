@@ -39,7 +39,8 @@ def run_dir(project: Project) -> Path:
     """A folder git never tracks: inside the repository's git folder, or the temp folder for a
     workspace. The journal and the run lock are a run's own, not the cycle's record."""
     if gitutil.is_repo(project.root):
-        git_dir = gitutil.run(project.root, "rev-parse", "--absolute-git-dir").strip()
+        # the common folder: a run in a worktree and `--log` in the main checkout read the same journal
+        git_dir = gitutil.run(project.root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
         return Path(git_dir) / "rite"
     digest = hashlib.sha1(str(project.root).encode("utf-8")).hexdigest()[:12]
     return Path(tempfile.gettempdir()) / f"rite-run-{digest}"
@@ -91,6 +92,91 @@ def run_lock(project: Project, cycle: Cycle):
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.remove(lock)
+
+
+# --- a checkout of its own -------------------------------------------------------------
+def branch_name(cycle: Cycle) -> str:
+    return f"rite/run-{cycle.name}"
+
+
+def _toplevel(root: Path) -> Path:
+    return Path(gitutil.run(root, "rev-parse", "--show-toplevel").strip()).resolve()
+
+
+def worktree_path(project: Project, cycle: Cycle) -> Path:
+    top = _toplevel(project.root)
+    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "rite" / "worktrees"
+    return base / f"{top.name}-{hashlib.sha1(str(top).encode('utf-8')).hexdigest()[:10]}" / cycle.name
+
+
+def _ahead(top: Path, branch: str) -> int:
+    return int(gitutil.run(top, "rev-list", "--count", f"HEAD..{branch}", check=False).strip() or 0)
+
+
+def worktree_info(project: Project, cycle: Cycle) -> dict | None:
+    """The run's branch, where it is checked out and how many commits it has that HEAD lacks."""
+    if not gitutil.is_repo(project.root):
+        return None
+    top, branch = _toplevel(project.root), branch_name(cycle)
+    if not gitutil.resolve(top, f"refs/heads/{branch}"):
+        return None
+    return {"branch": branch, "path": str(worktree_path(project, cycle)), "ahead": _ahead(top, branch),
+            "land": f"rite run {cycle.name} --land"}
+
+
+def prepare_worktree(project: Project, cycle: Cycle) -> tuple[Project, Cycle]:
+    """A checkout of the run's own, on the branch `rite/run-<cycle>`: the steps commit there, and the
+    user's working tree and branch are not touched until they land it (`rite run --land`).
+
+    The two only ever move by fast-forward: the run's branch catches up with HEAD when the user
+    committed since (a decision answered), and refuses to start when both moved."""
+    from . import config as configmod
+    if project.workspace or project.repo_map:
+        raise RiteError("[run].worktree needs the work in the root's own repository: with [repos] or a "
+                        "workspace, run without it")
+    if cycle.local:
+        raise RiteError(f"cycle {cycle.name} is local (not tracked): a worktree would not hold it")
+    top, branch, path = _toplevel(project.root), branch_name(cycle), worktree_path(project, cycle)
+    dirty = gitutil.run(top, "status", "--porcelain").splitlines()
+    if dirty:
+        raise RiteError(f"{len(dirty)} uncommitted path(s) here ({dirty[0][3:]}…): the run's checkout starts "
+                        "from HEAD and would not have them — commit or stash first")
+    head = gitutil.resolve(top, "HEAD")
+    if not (path / ".git").exists():
+        gitutil.run(top, "worktree", "prune")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if gitutil.resolve(top, f"refs/heads/{branch}"):
+            gitutil.run(top, "worktree", "add", "--quiet", str(path), branch)
+        else:
+            gitutil.run(top, "worktree", "add", "--quiet", "-b", branch, str(path), "HEAD")
+    on = gitutil.run(path, "branch", "--show-current").strip()
+    if on != branch:
+        raise RiteError(f"{path} is on {on or 'no branch'}, not {branch}: remove it (git worktree remove) and run again")
+    left = gitutil.run(path, "status", "--porcelain").splitlines()
+    if left:
+        raise RiteError(f"the run's checkout {path} has {len(left)} uncommitted path(s) ({left[0][3:]}…) from a "
+                        "step that stopped: look at them there, then commit or discard")
+    mine = gitutil.resolve(path, "HEAD")
+    if mine != head and not gitutil.is_ancestor(top, head, mine):
+        if not gitutil.is_ancestor(top, mine, head):
+            raise RiteError(f"{branch} and HEAD both moved: land the run first (rite run {cycle.name} --land), "
+                            "or merge them by hand")
+        gitutil.run(path, "merge", "--quiet", "--ff-only", head)
+    inside = Project(configmod.load(path / project.root.resolve().relative_to(top)))
+    return inside, inside.resolve_cycle(cycle.name)
+
+
+def land(project: Project, cycle: Cycle) -> dict:
+    """Bring the run's commits to the branch checked out here — by fast-forward, or not at all."""
+    top, branch = _toplevel(project.root), branch_name(cycle)
+    if not gitutil.resolve(top, f"refs/heads/{branch}"):
+        raise RiteError(f"no branch {branch}: cycle {cycle.name} was not run in a worktree")
+    count = _ahead(top, branch)
+    if count:
+        if not gitutil.is_ancestor(top, gitutil.resolve(top, "HEAD"), gitutil.resolve(top, branch)):
+            raise RiteError(f"HEAD has commits {branch} lacks: not a fast-forward — merge it by hand")
+        gitutil.run(top, "merge", "--quiet", "--ff-only", branch)
+    return {"cycle": cycle.name, "branch": branch, "landed": count, "head": gitutil.resolve(top, "HEAD")}
 
 
 # --- the policy ------------------------------------------------------------------------
@@ -260,7 +346,9 @@ def command_line(project: Project, step: dict, cfg: dict, cycle: Cycle | None = 
         cmd.append("--dangerously-skip-permissions")
     else:
         cmd += ["--permission-mode", str(cfg["permission_mode"])]
-        allowed = [*(allow_list(project, cycle) if cfg["auto_allow"] else []), *map(str, cfg["allowed_tools"])]
+        allowed = [*(allow_list(project, cycle) if cfg["auto_allow"] else []), *map(str, cfg["allowed_tools"]),
+                   # in a checkout of its own, workers and reviewers run what nobody listed beforehand
+                   *(["Bash"] if cfg.get("in_worktree") and cfg["worktree_bash"] else [])]
         if allowed:
             cmd += ["--allowedTools", *dict.fromkeys(allowed)]
     if float(cfg["step_budget_usd"]) > 0:
@@ -439,7 +527,15 @@ def settings(project: Project, **overrides) -> dict:
 
 def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_run: bool = False,
         progress=None, **overrides) -> dict:
+    use_worktree = overrides.pop("worktree", None)
     cfg = settings(project, **overrides)
+    home, shown = project, None  # where the user is; the run may work elsewhere
+    if cfg["worktree"] if use_worktree is None else use_worktree:
+        if dry_run:
+            shown = {"branch": branch_name(cycle), "path": str(worktree_path(project, cycle))}
+        else:
+            project, cycle = prepare_worktree(project, cycle)
+        cfg["in_worktree"] = True
     say = progress or (lambda line: print(line, file=sys.stderr, flush=True))
     reload = lambda: project.load_cycle(cycle.path, archived=cycle.archived)  # noqa: E731
     if cycle.archived:
@@ -449,7 +545,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
     if dry_run:
         step = next_step(cycle, gate=cfg["phase_gate"], acked=acked, only_phase=only_phase)
         return {"cycle": cycle.name, "dry_run": True, "next": step, "steps": [], "cost_usd": 0.0,
-                "stop": _stop("dry-run", "nothing was run"),
+                "stop": _stop("dry-run", "nothing was run"), "worktree": shown,
                 "limits": {k: cfg[k] for k in ("max_steps", "budget_usd", "step_budget_usd", "max_fix_rounds",
                                                "phase_gate", "step_timeout_s")},
                 "command": command_line(project, step, cfg, cycle) if step["kind"] == "step" else None}
@@ -537,7 +633,8 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
     return {"cycle": cycle.name, "run": run_id, "dry_run": False, "steps": steps, "stop": stop,
             "ok": stop["reason"] in CLEAN_STOPS, "cost_usd": round(spent, 4),
             "open_decisions": [d["id"] for d in decisions.open_of(cycle)],
-            "journal": str(journal_path(project, cycle))}
+            "journal": str(journal_path(project, cycle)),
+            "worktree": worktree_info(home, cycle) if cfg.get("in_worktree") else None}
 
 
 def render(result: dict) -> str:
@@ -553,6 +650,9 @@ def render(result: dict) -> str:
         lines.append(f"  {s['n']}. {s['prompt']} — {s['seconds']}s" + ("" if s["changed"] else " (nothing changed)"))
     stop = result["stop"]
     lines.append(f"stopped: {stop['reason']} — {stop['detail']}")
+    wt = result.get("worktree")
+    if wt:
+        lines.append(f"ran in {wt['path']} on {wt['branch']}: {wt['ahead']} commit(s) not here yet — {wt['land']}")
     if result["open_decisions"]:
         lines.append(f"decisions waiting: {', '.join(result['open_decisions'])} (/rite:decide)")
     return "\n".join(lines)

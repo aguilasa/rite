@@ -21,7 +21,10 @@ and never repair what a run left wrong unless the user asks.
 3. Start `rite run <c> [flags] --json` with Bash **in the background** and end the turn's work there:
    no polling, no `sleep`. Each step is a paid session; the user may ask how it goes at any time —
    answer from `rite run <c> --log --tail 10 --json`, starting nothing.
-4. When the background command ends, read its JSON (`steps`, `cost_usd`, `stop`, `open_decisions`).
+4. When the background command ends, read its JSON (`steps`, `cost_usd`, `stop`, `open_decisions`,
+   `worktree`). `worktree` set → the run worked on its own branch, in its own checkout: nothing
+   here moved. Before asking decisions, `rite run <c> --land --json` (fast-forward only; refused →
+   report its message and stop). On any other stop, land nothing: give `worktree.land` in the report.
 5. By `stop.reason`:
    - `decisions` → ask the queue: `rite decision list --cycle <c> --json`, then AskUserQuestion,
      oldest first, at most 4 questions per call, as many calls as it takes. Per question: the

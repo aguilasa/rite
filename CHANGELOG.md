@@ -27,6 +27,9 @@ All notable changes to this project are documented here. Versions follow [SemVer
   that closes fixes, for all closed fixes of the same task (`[run].verify`): a red one gets a fix of its
   own, with the output as Evidence and the repair that broke it as origin; the second time the same
   fix turns red the new fix waits on the user's decision.
+- **`rite run --worktree`** (`[run].worktree`): the run works in a git worktree on the branch
+  `rite/run-<cycle>`, where a step may run any Bash command (`[run].worktree_bash`); the user's tree and
+  branch do not move until `rite run --land` fast-forwards them. The journal and the lock are shared.
 - **`rite permissions`**: the Bash rules a step of `rite run` is given, generated from the repository —
   Rite's CLI, non-destructive git, the gates, the commands the open items name. `rite run` passes them
   by default (`[run].auto_allow`); a step denied a call that changed nothing stops the run as

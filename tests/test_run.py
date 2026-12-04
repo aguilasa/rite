@@ -146,6 +146,63 @@ class RunTest(unittest.TestCase):
         code, out, _ = self.fx.rite("verify", "FIX-ALP-001", "--cycle", "alpha", "--task", "ALP-TASK-01", "--json")
         self.assertEqual((code, json.loads(out)["fixes"][0]["verdict"]), (0, "green"))
 
+    # --- a checkout of its own ---------------------------------------------------------
+    def in_worktree(self):
+        cache = self.root.parent / f"{self.root.name}-cache"
+        env = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(lambda: __import__("shutil").rmtree(cache, ignore_errors=True))
+        self.configure("worktree = true\n")
+
+    def head(self) -> str:
+        return self.fx.git("rev-parse", "HEAD").strip()
+
+    def test_a_run_in_a_worktree_leaves_this_branch_alone_until_it_is_landed(self):
+        self.in_worktree()
+        self.given()
+        before = self.head()
+        res = self.run_cycle()
+        wt = res["worktree"]
+        self.assertEqual((res["stop"]["reason"], wt["branch"], self.head()), ("gate", "rite/run-alpha", before))
+        self.assertGreater(wt["ahead"], 0)
+        self.assertEqual(self.status("01-*.md"), "pending")  # here nothing moved
+        self.assertTrue((Path(wt["path"]) / ".git").exists())
+        code, out, _ = self.fx.rite("run", "alpha", "--land", "--json")
+        self.assertEqual((code, json.loads(out)["landed"]), (0, wt["ahead"]))
+        self.assertEqual(self.status("01-*.md"), "done")
+        # the journal is one, wherever the run worked
+        self.assertEqual(len(self.journal("step")), 3)
+
+    def test_in_a_worktree_a_step_may_run_any_bash_unless_told_otherwise(self):
+        self.in_worktree()
+        self.given()
+        self.assertIn("Bash", self.run_cycle("--dry-run")["command"])
+        self.assertNotIn("Bash", self.run_cycle("--dry-run", "--no-worktree")["command"])
+        self.configure("worktree = true\nworktree_bash = false\n")
+        self.assertNotIn("Bash", self.run_cycle("--dry-run")["command"])
+
+    def test_a_decision_answered_here_reaches_the_runs_branch_by_fast_forward(self):
+        self.in_worktree()
+        self.given(fix_on={"ALP-TASK-01": "low"}, queue_on=["FIX-ALP-001"])
+        self.assertEqual(self.run_cycle()["stop"]["reason"], "decisions")
+        # answered before landing: both branches moved, and the run says so instead of guessing
+        self.assertEqual(self.fx.rite("run", "alpha", "--land")[0], 0)
+        self.assertEqual(self.fx.rite("decision", "answer", "DEC-ALP-001", "--cycle", "alpha", "--answer", "Fix now")[0], 0)
+        self.given()
+        res = self.run_cycle()
+        self.assertEqual(res["stop"]["reason"], "gate")
+        self.assertEqual(self.fx.rite("run", "alpha", "--land")[0], 0)
+        self.assertEqual(self.status("FIX-ALP-001*"), "done")
+
+    def test_uncommitted_work_here_refuses_a_worktree_run(self):
+        self.in_worktree()
+        self.given()
+        (self.root / "note.txt").write_text("x\n", encoding="utf-8")
+        code, _, err = self.fx.rite("run", "alpha")
+        self.assertEqual(code, 1)
+        self.assertIn("commit or stash first", err)
+
     # --- permissions -------------------------------------------------------------------
     def test_a_step_is_given_the_rules_the_repository_declares(self):
         self.given()

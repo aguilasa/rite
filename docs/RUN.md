@@ -113,6 +113,21 @@ set it to `[]` when a step needs a server.
 `[run].skip_permissions = true` passes `--dangerously-skip-permissions`. Use it only on a machine you
 can throw away (a container, a VM): the audit below reports damage, it does not prevent it.
 
+### A checkout of its own
+
+`[run].worktree = true` (or `rite run --worktree`) makes the run work in a git worktree, on the branch
+`rite/run-<cycle>`, under `~/.cache/rite/worktrees/`. Your working tree and your branch do not move
+while it runs; `rite run <cycle> --land` brings its commits here, by fast-forward or not at all.
+Answer decisions after landing: the next run fast-forwards its branch to yours. When both moved, the
+run refuses to start and says so. It needs a clean tree here (it starts from HEAD), and the work in
+the root's own repository (no `[repos]`).
+
+There, a step may run any Bash command (`[run].worktree_bash`, default `true`): workers and reviewers
+run what nobody listed beforehand, and a review without Bash is a thin one. This keeps your tree and
+branch out of reach — not the machine: a command can still write outside the checkout or reach the
+network. The step's rules forbid a push, and the audit below still runs; for code you do not trust,
+use a container.
+
 After every step the driver checks, without a model: nothing uncommitted is left in any repository
 of the project, no history was rewritten, and no commit of the step touched a path of
 `[guards]` — a path written from the shell, which the edit hook cannot see, is caught here.
