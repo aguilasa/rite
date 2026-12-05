@@ -134,6 +134,11 @@ the first fix red once more, never a second problem. `[run].verify = false` turn
 
 A Verification with no command gives no verdict (`none`): write one in every fix.
 
+A result written after the command on its own line (`$ make check   ->  5 passed`) is read as a note,
+not as part of the command. Files those commands leave behind (a cache, an output file) are stashed in
+that repository — `git stash list` shows them as `rite run: left by …` — so the next step starts from
+a clean tree and nothing is deleted.
+
 Never done by a run: closing the cycle, a retro, a push (`[commit].push = "after-each-item"` is
 ignored inside a step), a deletion.
 
@@ -192,6 +197,22 @@ of the project, no history was rewritten, and no commit of the step touched a pa
 
 The board (`/rite:board`) shows the last run of a cycle — running, or why it stopped, each step with
 its time and cost — and the decisions that wait, as they happen.
+
+## Unattended, on a schedule
+
+`rite run` is a plain program: anything that starts a command can start it, and it resumes from the
+state. A cron line that drives a cycle every night, in its own checkout, within a budget, and tells
+you why it stopped:
+
+```sh
+0 2 * * *  cd ~/code/project && rite run my-cycle --worktree --budget 5 >> ~/.cache/rite/my-cycle.log 2>&1
+```
+
+with `[run].notify` set to whatever reaches you (`notify-send`, a mail command, a webhook). In the
+morning: `rite run my-cycle --log`, `/rite:decide` for what waits, `rite run my-cycle --land` to take
+the work. One driver per cycle: a second start while one runs is refused. The session it starts needs
+Claude Code signed in for that user; nothing here runs in a cloud, and a run started from a hosted
+scheduler is the same command on that machine.
 
 ## The run's own files
 

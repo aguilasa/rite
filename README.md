@@ -244,6 +244,13 @@ Execute → planted defect → review (must open a fix) → fix → write to the
 blocked by the hook).
 
 ```sh
+python tests/e2e/run_driver.py --example python-minimal --model sonnet --budget 3
+```
+
+`rite run` in a worktree: the first step, land, a planted defect, then the run until the reviews find
+it, a fix repairs it, its Verification runs green and the phase is reviewed (about $1.30 with sonnet).
+
+```sh
 python tests/e2e/run_lifecycle.py --example node-minimal --model sonnet
 ```
 

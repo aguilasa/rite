@@ -80,6 +80,14 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ### Fixed
 
+- **A result noted after a Verification command is not run as part of it**: `$ make check   ->  5
+  passed` used to reach the shell with its `->`, which redirected the output into a file named after
+  the note and gave a red verdict to a repair that worked. What follows two spaces and an arrow (`->`,
+  `=>`, `→`, `⇒`) on a command line is now a note. Found by the new `tests/e2e/run_driver.py`, which
+  drives `rite run` with a real headless session through a planted defect.
+- **Files left by the commands `rite run` itself runs no longer stop the run**: what a Verification
+  or an Evidence writes into a clean tree is stashed (`rite run: left by …`), never deleted, and the
+  step's record lists the repositories under `stashed`.
 - **A lock left by a crashed `rite` no longer stops every later command**: the lock on a state file
   records the PID that holds it, and one whose process is gone is cleared instead of timing out with
   "delete it" (Linux and macOS; elsewhere the message stands).

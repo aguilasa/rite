@@ -644,6 +644,19 @@ def second_review(project: Project, cycle: Cycle, weak: dict[str, list[str]], do
     return None
 
 
+def _set_aside(project: Project, record: dict, say, whose: str) -> None:
+    """Commands the driver itself ran (an Evidence, a Verification) may write files. The tree was clean
+    when they started, so what is there now is theirs: stashed, not deleted — `git stash list` in that
+    repository shows it — and the next step starts clean."""
+    for root in _repos(project):
+        if gitutil.run(root, "status", "--porcelain", check=False).strip():
+            gitutil.run(root, "stash", "push", "--quiet", "--include-untracked", "-m",
+                        f"rite run: left by {whose}", check=False)
+            name = display(project.root, root) or "."
+            record.setdefault("stashed", []).append(name)
+            say(f"    the commands of {whose} left files in {name}: stashed")
+
+
 # --- evidence that comes and goes ------------------------------------------------------
 def unstable_evidence(project: Project, cycle: Cycle, new: list[str], runs: int) -> list[dict]:
     """A fix just opened has its Evidence run ``runs`` times. Exits that differ from one run to the next
@@ -914,6 +927,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                     for d in unstable_evidence(project, cycle, new, int(cfg["stability_runs"])):
                         _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="unstable")
                         say(f"  asked {d['id']}: {d['question']}")
+                    _set_aside(project, record, say, "the evidence of " + ", ".join(new))
                     cycle = reload()
                 closed = [f.id for f in cycle.fixes if f.status == "done" and f.id not in done_before]
                 if step["command"] == "fix-all" and not step["recheck"]:
@@ -935,6 +949,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 _log(project, cycle, run_id, "verify", step=record["n"], **found)
                 for o in found["opened"]:
                     say(f"    {o['red']} is red again: opened {o['id']} (origin {o['origin']})")
+                _set_aside(project, record, say, "the verification of " + ", ".join(r["id"] for r in found["ran"]))
                 left = [p for p in audit(project, heads) if "uncommitted" in p]
                 if not left:
                     continue

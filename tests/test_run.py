@@ -129,6 +129,13 @@ class RunTest(unittest.TestCase):
         asked = json.loads(out)["decisions"][0]
         self.assertEqual((asked["item"], asked["kind"]), ("FIX-ALP-003", "regression"))
 
+    def test_what_a_verification_leaves_behind_is_stashed_not_left(self):
+        self.given(fix_on={"ALP-TASK-01": "high"}, verification="touch left-by-verification.txt")
+        res = self.run_cycle()
+        self.assertEqual(res["stop"]["reason"], "gate")
+        self.assertEqual(self.fx.git("status", "--porcelain"), "")
+        self.assertIn("rite run: left by the ", self.fx.git("stash", "list"))
+
     def test_verify_off_runs_no_verification(self):
         self.configure("verify = false\n")
         self.given(fix_on={"ALP-TASK-01": "low"}, verification="test -f held.txt")
@@ -383,6 +390,9 @@ class RunTest(unittest.TestCase):
         from rite_lib import compose
         text = "## Verification\n\n```sh\ntest -f a && test -f b\n```\n\nMust exit 0.\n"
         self.assertEqual(compose.verification_commands(text, ["Verification"])["commands"], ["test -f a && test -f b"])
+        # a result noted on the command's line, as a real worker wrote it: not a redirection
+        text = "## Verification\n\n```text\n$ make check   ->  Ran 5 tests ... OK\n$ wc -l f  -> exit 0\n(exit 0)\n```\n"
+        self.assertEqual(compose.verification_commands(text, ["Verification"])["commands"], ["make check", "wc -l f"])
         text = "## Verification\n\n```text\n$ make check\nOK\n```\n"
         self.assertEqual(compose.verification_commands(text, ["Verification"])["commands"], ["make check"])
 

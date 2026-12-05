@@ -390,6 +390,9 @@ def _continued(line: str) -> str:
     return line[2:] if line.startswith("> ") else line
 
 
+_NOTED = re.compile(r"\s{2,}(?:->|=>|→|⇒)\s.*$")
+
+
 def _shell_lines(body: str) -> tuple[list[str], list[str], list[str], list[str]]:
     """Commands (`$ ` lines inside fences), every other line of those fences (the recorded output),
     the commands a heredoc left open, and the commands written without a `$ ` prompt.
@@ -418,7 +421,9 @@ def _shell_lines(body: str) -> tuple[list[str], list[str], list[str], list[str]]
                 elif stripped:
                     recorded.append(block[i - 1].rstrip())
                 continue
-            command = stripped[1:].strip()
+            # `$ cmd  -> exit 0` / `$ cmd  ->  42`: a result noted on the command's own line, the way
+            # `rite reproduce` prints one. Run as written, `->` redirects into a file named after the result
+            command = _NOTED.sub("", stripped[1:].strip())
             if not command:
                 continue
             while command.endswith("\\") and i < len(block):
