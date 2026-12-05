@@ -264,6 +264,7 @@ Statuses and severities are fixed, not configurable:
 | `model`, `model_execute`, `model_review`, `model_fix` | `""` | `--model` of a step; the specific one wins over `model`, `""` keeps the session default |
 | `permission_mode` | `"acceptEdits"` | `--permission-mode` of a step |
 | `allowed_tools` | `[]` | `--allowedTools`, added to the project's own allow list |
+| — | | `RITE_REPOS` in the environment (a JSON object, name to folder) replaces the folder of the `[repos]` names it gives; `rite run --worktree` sets it for its steps |
 | `worktree` | `false` | run in a git worktree on the branch `rite/run-<cycle>`; `rite run --land` fast-forwards your branch to it ([RUN.md](RUN.md#a-checkout-of-its-own)) |
 | `worktree_bash` | `true` | in that worktree, allow a step every Bash command |
 | `auto_allow` | `true` | also give a step the Bash rules generated from the repository: Rite's CLI, non-destructive git, the gates, the commands open items name (`rite permissions`) |

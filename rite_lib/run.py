@@ -133,33 +133,36 @@ def _ahead(top: Path, branch: str) -> int:
     return int(gitutil.run(top, "rev-list", "--count", f"HEAD..{branch}", check=False).strip() or 0)
 
 
+def _checkouts(project: Project, cycle: Cycle) -> list[tuple[str, Path, Path]]:
+    """(name, repository, where its run checkout goes): the root's own, then each of `[repos]`."""
+    base = worktree_path(project, cycle)
+    out = [("", _toplevel(project.root), base)] if gitutil.is_repo(project.root) else []
+    for name, repo in project.repo_map.items():
+        if gitutil.is_repo(repo):
+            out.append((name, _toplevel(repo), base.with_name(f"{base.name}--{name}")))
+    return out
+
+
 def worktree_info(project: Project, cycle: Cycle) -> dict | None:
     """The run's branch, where it is checked out and how many commits it has that HEAD lacks."""
-    if not gitutil.is_repo(project.root):
+    branch = branch_name(cycle)
+    try:
+        found = [(name, top, path) for name, top, path in _checkouts(project, cycle)
+                 if gitutil.resolve(top, f"refs/heads/{branch}")]
+    except (gitutil.GitError, OSError):
         return None
-    top, branch = _toplevel(project.root), branch_name(cycle)
-    if not gitutil.resolve(top, f"refs/heads/{branch}"):
+    if not found:
         return None
-    return {"branch": branch, "path": str(worktree_path(project, cycle)), "ahead": _ahead(top, branch),
+    return {"branch": branch, "path": str(found[0][2]), "ahead": sum(_ahead(top, branch) for _, top, _ in found),
+            "repos": {name or ".": {"path": str(path), "ahead": _ahead(top, branch)} for name, top, path in found},
             "land": f"rite run {cycle.name} --land"}
 
 
-def prepare_worktree(project: Project, cycle: Cycle) -> tuple[Project, Cycle]:
-    """A checkout of the run's own, on the branch `rite/run-<cycle>`: the steps commit there, and the
-    user's working tree and branch are not touched until they land it (`rite run --land`).
-
-    The two only ever move by fast-forward: the run's branch catches up with HEAD when the user
-    committed since (a decision answered), and refuses to start when both moved."""
-    from . import config as configmod
-    if project.workspace or project.repo_map:
-        raise RiteError("[run].worktree needs the work in the root's own repository: with [repos] or a "
-                        "workspace, run without it")
-    if cycle.local:
-        raise RiteError(f"cycle {cycle.name} is local (not tracked): a worktree would not hold it")
-    top, branch, path = _toplevel(project.root), branch_name(cycle), worktree_path(project, cycle)
+def _checkout(top: Path, branch: str, path: Path, cycle: Cycle) -> None:
+    """One repository's run checkout, made or caught up — by fast-forward, or refused."""
     dirty = gitutil.run(top, "status", "--porcelain").splitlines()
     if dirty:
-        raise RiteError(f"{len(dirty)} uncommitted path(s) here ({dirty[0][3:]}…): the run's checkout starts "
+        raise RiteError(f"{len(dirty)} uncommitted path(s) in {top} ({dirty[0][3:]}…): the run's checkout starts "
                         "from HEAD and would not have them — commit or stash first")
     head = gitutil.resolve(top, "HEAD")
     if not (path / ".git").exists():
@@ -179,24 +182,56 @@ def prepare_worktree(project: Project, cycle: Cycle) -> tuple[Project, Cycle]:
     mine = gitutil.resolve(path, "HEAD")
     if mine != head and not gitutil.is_ancestor(top, head, mine):
         if not gitutil.is_ancestor(top, mine, head):
-            raise RiteError(f"{branch} and HEAD both moved: land the run first (rite run {cycle.name} --land), "
-                            "or merge them by hand")
+            raise RiteError(f"{branch} and HEAD of {top} both moved: land the run first "
+                            f"(rite run {cycle.name} --land), or merge them by hand")
         gitutil.run(path, "merge", "--quiet", "--ff-only", head)
-    inside = Project(configmod.load(path / project.root.resolve().relative_to(top)))
+
+
+def prepare_worktree(project: Project, cycle: Cycle) -> tuple[Project, Cycle]:
+    """A checkout of the run's own, on the branch `rite/run-<cycle>`: the steps commit there, and the
+    user's working tree and branch are not touched until they land it (`rite run --land`).
+
+    The two only ever move by fast-forward: the run's branch catches up with HEAD when the user
+    committed since (a decision answered), and refuses to start when both moved. With `[repos]`, each
+    named repository gets a checkout of its own beside the root's, and the steps are told where they
+    are through `RITE_REPOS`, which overrides the paths `rite.toml` gives."""
+    from . import config as configmod
+    if project.workspace:
+        raise RiteError("[run].worktree needs rite.toml inside a git repository: a workspace has none to "
+                        "branch — run without it")
+    if cycle.local:
+        raise RiteError(f"cycle {cycle.name} is local (not tracked): a worktree would not hold it")
+    branch, moved = branch_name(cycle), {}
+    for name, top, path in _checkouts(project, cycle):
+        _checkout(top, branch, path, cycle)
+        if name:  # where [repos].<name> points inside its own repository, kept
+            moved[name] = str(path / project.repo_map[name].resolve().relative_to(top))
+    if moved:
+        os.environ[configmod.REPOS_ENV] = json.dumps(moved)
+    top = _toplevel(project.root)
+    inside = Project(configmod.load(worktree_path(project, cycle) / project.root.resolve().relative_to(top)))
     return inside, inside.resolve_cycle(cycle.name)
 
 
 def land(project: Project, cycle: Cycle) -> dict:
-    """Bring the run's commits to the branch checked out here — by fast-forward, or not at all."""
-    top, branch = _toplevel(project.root), branch_name(cycle)
-    if not gitutil.resolve(top, f"refs/heads/{branch}"):
+    """Bring the run's commits to the branch checked out here — by fast-forward, or not at all. With
+    `[repos]`, every repository is checked first: none moves unless all can."""
+    branch = branch_name(cycle)
+    found = [(name, top) for name, top, _ in _checkouts(project, cycle)
+             if gitutil.resolve(top, f"refs/heads/{branch}")]
+    if not found:
         raise RiteError(f"no branch {branch}: cycle {cycle.name} was not run in a worktree")
-    count = _ahead(top, branch)
-    if count:
-        if not gitutil.is_ancestor(top, gitutil.resolve(top, "HEAD"), gitutil.resolve(top, branch)):
-            raise RiteError(f"HEAD has commits {branch} lacks: not a fast-forward — merge it by hand")
-        gitutil.run(top, "merge", "--quiet", "--ff-only", branch)
-    return {"cycle": cycle.name, "branch": branch, "landed": count, "head": gitutil.resolve(top, "HEAD")}
+    for _, top in found:
+        if _ahead(top, branch) and not gitutil.is_ancestor(top, gitutil.resolve(top, "HEAD"),
+                                                           gitutil.resolve(top, branch)):
+            raise RiteError(f"HEAD of {top} has commits {branch} lacks: not a fast-forward — merge it by hand")
+    landed = {}
+    for name, top in found:
+        landed[name or "."] = _ahead(top, branch)
+        if landed[name or "."]:
+            gitutil.run(top, "merge", "--quiet", "--ff-only", branch)
+    return {"cycle": cycle.name, "branch": branch, "landed": sum(landed.values()), "repos": landed,
+            "head": gitutil.resolve(_toplevel(project.root), "HEAD")}
 
 
 # --- the policy ------------------------------------------------------------------------

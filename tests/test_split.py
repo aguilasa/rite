@@ -309,3 +309,33 @@ class WorkspaceWithReposTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SplitWorktreeTest(SplitCase):
+    """`rite run --worktree` with `[repos]`: one checkout per repository, each on the run's branch."""
+
+    def test_each_repository_gets_a_checkout_and_lands_by_fast_forward(self):
+        from unittest import mock
+
+        from rite_lib import run as runmod
+        from rite_lib.model import Project
+        self.new_cycle()
+        cache = self.base / "cache"
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache)}):
+            os.environ.pop(config.REPOS_ENV, None)
+            here = Project(config.load(self.docs))
+            cycle = here.resolve_cycle("demo")
+            inside, _ = runmod.prepare_worktree(here, cycle)
+            code_wt = inside.repo_map["code"]
+            self.assertTrue(str(code_wt).startswith(str(cache)) and str(inside.root).startswith(str(cache)))
+            for where in (inside.root, code_wt):
+                self.assertEqual(git(where, "branch", "--show-current").strip(), "rite/run-demo")
+            # a step's commit in the code checkout: the user's code repository does not move until landed
+            self.commit("src/a.py", "a = 1\n", "feat: a", repo=code_wt)
+            self.assertFalse((self.code / "src/a.py").exists())
+            info = runmod.worktree_info(here, cycle)
+            self.assertEqual((info["ahead"], info["repos"]["code"]["ahead"]), (1, 1))
+            os.environ.pop(config.REPOS_ENV, None)
+            landed = runmod.land(here, cycle)
+            self.assertEqual((landed["landed"], landed["repos"]), (1, {".": 0, "code": 1}))
+            self.assertTrue((self.code / "src/a.py").is_file())

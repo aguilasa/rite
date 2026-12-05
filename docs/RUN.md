@@ -175,8 +175,10 @@ can throw away (a container, a VM): the audit below reports damage, it does not 
 `rite/run-<cycle>`, under `~/.cache/rite/worktrees/`. Your working tree and your branch do not move
 while it runs; `rite run <cycle> --land` brings its commits here, by fast-forward or not at all.
 Answer decisions after landing: the next run fast-forwards its branch to yours. When both moved, the
-run refuses to start and says so. It needs a clean tree here (it starts from HEAD), and the work in
-the root's own repository (no `[repos]`).
+run refuses to start and says so. It needs a clean tree here (it starts from HEAD). With `[repos]`,
+each named repository gets a checkout of its own on the same branch, the steps find them through
+`RITE_REPOS` (which overrides the paths of `rite.toml` for that run), and `--land` moves every
+repository or none. A workspace (`rite.toml` outside git) has nothing to branch: run without it.
 
 There, a step may run any Bash command (`[run].worktree_bash`, default `true`): workers and reviewers
 run what nobody listed beforehand, and a review without Bash is a thin one. This keeps your tree and

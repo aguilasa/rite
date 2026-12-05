@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import tomllib
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 CONFIG_NAME = "rite.toml"
+REPOS_ENV = "RITE_REPOS"
 
 DEFAULTS: dict = {
     "project": {
@@ -170,9 +172,20 @@ class Config:
         return (self.root / value).resolve() if value else self.root
 
     def repo_paths(self) -> dict[str, Path]:
-        """`[repos]` resolved: name -> absolute folder (relative paths from rite.toml's folder)."""
-        return {name: (self.root / Path(value).expanduser()).resolve()
-                for name, value in self.data["repos"].items()}
+        """`[repos]` resolved: name -> absolute folder (relative paths from rite.toml's folder).
+
+        `RITE_REPOS` (a JSON object, name -> folder) replaces the folder of the names it gives: a run in
+        worktrees points each repository at its own checkout without rewriting rite.toml."""
+        paths = {name: (self.root / Path(value).expanduser()).resolve()
+                 for name, value in self.data["repos"].items()}
+        try:
+            moved = json.loads(os.environ.get(REPOS_ENV) or "{}")
+        except json.JSONDecodeError:
+            moved = {}
+        for name, value in (moved.items() if isinstance(moved, dict) else ()):
+            if name in paths and isinstance(value, str) and value:
+                paths[name] = Path(value).resolve()
+        return paths
 
     @property
     def link_style(self) -> str:

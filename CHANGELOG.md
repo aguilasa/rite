@@ -38,6 +38,9 @@ All notable changes to this project are documented here. Versions follow [SemVer
   the run (`anomaly`, `[run].anomaly_factor`); `[run].notify` runs a command when the run stops.
 - **A step's environment**: variables that look like secrets are not passed to a step
   (`[run].env_strip`, `env_keep`); `[run].sandbox` starts it with Claude Code's Bash sandbox.
+- **`rite run --worktree` with `[repos]`**: each named repository gets its own checkout on the run's
+  branch; `RITE_REPOS` (JSON, name to folder) overrides `[repos]` paths for the run; `--land` moves
+  every repository or none.
 - **The board shows the run and the queue**: a cycle's page carries its last `rite run` (running or
   why it stopped, each step with its time and cost) and the decisions that wait, updated as a step ends.
 - **`rite risk [cycle]`**: the done tasks ordered by what makes a review miss — lines changed, files
