@@ -44,7 +44,7 @@ waits only on you does not hold the next one: what can run, runs.
 | `blocked` | what is left waits on blocked items no command here can unblock | 1 |
 | `permission` | a step was denied a tool call and changed nothing: the stop names the call; allow what is safe in `[run].allowed_tools` | 1 |
 | `no-progress` | a step changed nothing — the same step would run again | 1 |
-| `step-failed`, `timeout` | the session failed, or ran past `[run].step_timeout_s` | 1 |
+| `step-failed`, `timeout` | the session failed, ended while subagents it started still ran, or ran past `[run].step_timeout_s` | 1 |
 | `check` | the step left the bookkeeping inconsistent (`rite check --quick`) | 1 |
 | `audit` | the step left uncommitted files, rewrote history, committed a read-only path, or committed a generated path its `check` rejects | 1 |
 | `max-steps`, `budget` | `[run].max_steps`, `[run].budget_usd` or `[run].phase_budget_usd` reached | 1 |
@@ -190,6 +190,11 @@ run what nobody listed beforehand, and a review without Bash is a thin one. This
 branch out of reach — not the machine: a command can still write outside the checkout or reach the
 network. The step's rules forbid a push, and the audit below still runs; for code you do not trust,
 use a container.
+
+A step is started with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (unless the variable is already
+set): a session with no terminal waits only a few minutes for subagents started in the background
+and then stops them, so a wave of reviewers that build and test would never report. Should a session
+still end over its subagents, the run stops (`step-failed`) and names them.
 
 After every step the driver checks, without a model: nothing uncommitted is left in any repository
 of the project, no history was rewritten, and no commit of the step touched a read-only path of

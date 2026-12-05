@@ -111,6 +111,12 @@ All notable changes to this project are documented here. Versions follow [SemVer
   announced themselves is found by its process, and any command line containing `bin/rite.py serve`
   counted — the shell running `nohup … rite.py serve --restart &` included. Only a process whose
   program is the launcher, or the interpreter running it, is a board.
+- **A step of `rite run` no longer loses its subagents**: a headless session started its reviewers
+  in the background, ended its turn, and Claude Code stopped them after ten minutes — a review wave
+  that builds and tests was paid for and recorded nothing. Steps now run with
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, so a subagent is awaited like any tool call, and a
+  session that still ends over its subagents stops the run (`step-failed`) naming them. Found by the
+  first real review wave on a product.
 - **`rite run` no longer stops because a build regenerated a file**: a `[[guards.generated]]` path
   changed by a step's commit was reported as a guarded path, also when the generator itself wrote it
   (a build that runs it on every configure). The entry's `check` now decides — the run stops only

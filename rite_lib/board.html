@@ -212,6 +212,7 @@
                     <div v-for="d in s.denied || []" :key="d" class="text-danger">denied — {{ d }}</div>
                     <div v-for="d in s.audit || []" :key="d" class="text-danger">audit — {{ d }}</div>
                     <div v-for="d in s.generated || []" :key="d" class="text-warning-emphasis">generated — {{ d }}</div>
+                    <div v-for="d in s.killed || []" :key="d" class="text-danger">subagent stopped before it reported — {{ d }}</div>
                     <div v-for="d in s.check_errors || []" :key="d" class="text-danger">check — {{ d }}</div>
                     <div v-for="(e, i) in s.events" :key="i">{{ clock(e.at) }} · {{ e.text }}</div>
                     <details v-if="s.result" class="mt-1"><summary>end of the step's report</summary><pre class="mb-0 small step-result">{{ s.result }}</pre></details>

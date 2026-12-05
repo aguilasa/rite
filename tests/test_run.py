@@ -492,6 +492,18 @@ class RunTest(unittest.TestCase):
         [note] = res["steps"][0]["generated"]
         self.assertIn("src/gen/out.py is generated (src/gen/**)", note)
 
+    def test_a_session_that_ends_over_its_subagents_stops_the_run(self):
+        self.given(stream=[
+            {"type": "system", "subtype": "task_started", "task_id": "a1", "task_type": "local_agent",
+             "description": "Review ALP-TASK-01"},
+            {"type": "system", "subtype": "task_started", "task_id": "b1", "task_type": "local_bash"},
+            {"type": "system", "subtype": "task_notification", "task_id": "b1", "status": "stopped"},
+            {"type": "system", "subtype": "task_notification", "task_id": "a1", "status": "stopped",
+             "summary": "Review ALP-TASK-01"}])
+        res = self.run_cycle(code=1)
+        self.assertEqual((res["stop"]["reason"], res["stop"]["killed"]), ("step-failed", ["Review ALP-TASK-01"]))
+        self.assertNotIn("background", json.loads(self.scenario.read_text()))  # subagents in the foreground
+
     def test_limits_on_steps_and_on_cost(self):
         self.given()
         res = self.run_cycle("--max-steps", "1", code=1)

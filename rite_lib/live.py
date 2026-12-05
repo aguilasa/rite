@@ -60,6 +60,8 @@ class Live:
                             "turns": 0, "output_tokens": 0, "context_tokens": 0, "tools": 0,
                             "last_output_at": None, "text": "", "activity": [], "agents": [], "denied": []}
         self._agents: dict[str, dict] = {}
+        self._tasks: dict[str, str] = {}  # the subagents the session started, by task id
+        self.killed: list[str] = []  # those stopped before they reported: the session ended over them
         self._written = 0.0
         self.result: dict | None = None
         self.raw = None
@@ -96,8 +98,13 @@ class Live:
             self._assistant(msg)
         elif kind == "user":
             self._user(msg)
+        elif kind == "system" and msg.get("subtype") == "task_started" and msg.get("task_type") == "local_agent":
+            self._tasks[str(msg.get("task_id"))] = str(msg.get("description") or "")
         elif kind == "system" and msg.get("subtype") == "task_notification":
             self._agents.pop(str(msg.get("tool_use_id")), None)
+            task = str(msg.get("task_id"))
+            if msg.get("status") == "stopped" and task in self._tasks:
+                self.killed.append(str(msg.get("summary") or self._tasks[task] or task))
         elif kind == "result":
             self.result = msg
             self._agents.clear()

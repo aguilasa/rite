@@ -57,6 +57,8 @@ def main():
         import time
         Path(scenario_file).write_text(json.dumps(sc | {"pid": os.getpid()}))
         time.sleep(float(sc["slow"]))
+    if os.environ.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") != "1":
+        sc["background"] = True  # the driver must start every session with subagents in the foreground
     if command in sc.get("fail", []):
         Path(scenario_file).write_text(json.dumps(sc))
         print(json.dumps({"is_error": True, "result": "the model gave up", "total_cost_usd": 0.1}))

@@ -506,6 +506,10 @@ def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None
     cmd = command_line(project, step, cfg, cycle)
     started = time.monotonic()
     env = {**step_env(cfg), "RITE_RUN": "1", "RITE_RUN_ID": run_id, "RITE_HOME": str(ops.PLUGIN_ROOT)}
+    # A session with no terminal waits a few minutes for subagents started in the background, then
+    # kills them: a wave of reviewers that build and test never reports. In the foreground they are
+    # awaited like any tool call. A value already in the environment stands.
+    env.setdefault("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
     watch = None
     if cfg.get("live") and cycle is not None:
         with contextlib.suppress(OSError):
@@ -539,7 +543,7 @@ def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None
                 return {"exit_code": None, "timed_out": True, "seconds": round(time.monotonic() - started, 1),
                         "cost_usd": None, "turns": watch.state["turns"] if watch else None, "is_error": True,
                         "result": (watch.state["text"] if watch else ""), "usage": None, "denied": [],
-                        "session_id": watch.state["session_id"] if watch else None}
+                        "session_id": watch.state["session_id"] if watch else None, "killed": []}
             reader.join(timeout=10)  # a child left behind may hold the pipe: the session itself has ended
             err.seek(0)
             stderr = err.read()
@@ -553,7 +557,8 @@ def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None
             "cost_usd": out.get("total_cost_usd"), "turns": out.get("num_turns"),
             "is_error": bool(out.get("is_error")) or proc.returncode != 0, "result": result[-2000:],
             "usage": out.get("usage"), "denied": _denied(out),
-            "session_id": out.get("session_id") or (watch.state["session_id"] if watch else None)}
+            "session_id": out.get("session_id") or (watch.state["session_id"] if watch else None),
+            "killed": list(watch.killed) if watch else []}
 
 
 def _generator_check(root: Path, command: str) -> str | None:
@@ -1008,6 +1013,12 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 + ("" if record["changed"] else ", nothing changed"))
             if outcome["timed_out"]:
                 stop = _stop("timeout", f"{step['prompt']} ran past [run].step_timeout_s = {cfg['step_timeout_s']}")
+            elif outcome.get("killed"):
+                stop = _stop("step-failed", f"{step['prompt']} ended while {len(outcome['killed'])} subagent(s) it "
+                             f"started still ran, and they were stopped: {', '.join(outcome['killed'][:4])}. "
+                             "Nothing they found was recorded" + ("; it also left: " + "; ".join(problems)
+                                                                   if problems else ""),
+                             killed=outcome["killed"], problems=problems)
             elif problems:
                 stop = _stop("audit", f"{step['prompt']} left: " + "; ".join(problems), problems=problems)
             elif findings:
