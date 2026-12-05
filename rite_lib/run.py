@@ -18,11 +18,12 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
 
-from . import check as checkmod, compose, decisions, gitutil, guard, ops, phase as phasemod, selection, state
+from . import check as checkmod, compose, decisions, live as livemod, gitutil, guard, ops, phase as phasemod, selection, state
 from .config import OPEN_FIX_STATUSES
 from .model import Cycle, Project, RiteError, display
 from . import markdown as mdmod
@@ -420,7 +421,9 @@ def step_model(step: dict, cfg: dict, cycle: Cycle | None = None) -> str:
 
 
 def command_line(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None) -> list[str]:
-    cmd = [str(cfg["claude"]), "-p", step.get("full_prompt") or step["prompt"], "--output-format", "json",
+    # stream-json prints each message as it happens (and needs --verbose); json only the result, at the end
+    cmd = [str(cfg["claude"]), "-p", step.get("full_prompt") or step["prompt"],
+           *(["--output-format", "stream-json", "--verbose"] if cfg.get("live") else ["--output-format", "json"]),
            "--append-system-prompt", RULES.read_text(encoding="utf-8")]
     model = step_model(step, cfg, cycle)
     if model:
@@ -483,25 +486,62 @@ def step_env(cfg: dict) -> dict:
             if k in keep or k.startswith(OWN) or not any(word in k.upper() for word in SECRET)}
 
 
-def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None, run_id: str = "-") -> dict:
+def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None, run_id: str = "-",
+             n: int = 0) -> dict:
+    """One session, from start to end. Its output is read as it comes (`[run].live`): what it is doing
+    goes to a file the board serves, the raw stream beside the journal. Past `step_timeout_s` the
+    session and whatever it started are killed."""
     cmd = command_line(project, step, cfg, cycle)
     started = time.monotonic()
     env = {**step_env(cfg), "RITE_RUN": "1", "RITE_RUN_ID": run_id, "RITE_HOME": str(ops.PLUGIN_ROOT)}
+    watch = None
+    if cfg.get("live") and cycle is not None:
+        with contextlib.suppress(OSError):
+            watch = livemod.Live(run_dir(project), cycle.name, run_id, n)
+    lines: list[str] = []
+
+    def read(stream) -> None:
+        for line in stream:
+            lines.append(line)
+            del lines[:-200]  # the result is the last line; the rest is on disk when it is kept
+            if watch:
+                with contextlib.suppress(Exception):  # noqa: BLE001 — watching never fails a step
+                    watch.feed(line)
+
     try:
-        proc = subprocess.run(cmd, cwd=project.root, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", stdin=subprocess.DEVNULL, env=env,
-                              timeout=float(cfg["step_timeout_s"]))
-    except subprocess.TimeoutExpired:
-        return {"exit_code": None, "timed_out": True, "seconds": round(time.monotonic() - started, 1),
-                "cost_usd": None, "turns": None, "is_error": True, "result": "", "usage": None, "denied": []}
-    except FileNotFoundError as exc:
-        raise RiteError(f"[run].claude = {cfg['claude']!r} is not a program on PATH ({exc})") from exc
-    out = _parse_output(proc.stdout)
-    result = str(out.get("result") or proc.stdout or proc.stderr or "")
+        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
+            try:
+                proc = subprocess.Popen(cmd, cwd=project.root, stdout=subprocess.PIPE, stderr=err, text=True,
+                                        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, env=env,
+                                        start_new_session=os.name == "posix")
+            except FileNotFoundError as exc:
+                raise RiteError(f"[run].claude = {cfg['claude']!r} is not a program on PATH ({exc})") from exc
+            reader = threading.Thread(target=read, args=(proc.stdout,), daemon=True)
+            reader.start()
+            try:
+                proc.wait(timeout=float(cfg["step_timeout_s"]))
+            except subprocess.TimeoutExpired:
+                compose._kill_tree(proc)
+                with contextlib.suppress(subprocess.SubprocessError):
+                    proc.wait(timeout=10)
+                return {"exit_code": None, "timed_out": True, "seconds": round(time.monotonic() - started, 1),
+                        "cost_usd": None, "turns": watch.state["turns"] if watch else None, "is_error": True,
+                        "result": (watch.state["text"] if watch else ""), "usage": None, "denied": [],
+                        "session_id": watch.state["session_id"] if watch else None}
+            reader.join(timeout=10)  # a child left behind may hold the pipe: the session itself has ended
+            err.seek(0)
+            stderr = err.read()
+    finally:
+        if watch:
+            watch.close()
+    stdout = "".join(lines)
+    out = (watch.result if watch and watch.result else None) or _parse_output(stdout)
+    result = str(out.get("result") or (stdout if not cfg.get("live") else "") or stderr or stdout or "")
     return {"exit_code": proc.returncode, "timed_out": False, "seconds": round(time.monotonic() - started, 1),
             "cost_usd": out.get("total_cost_usd"), "turns": out.get("num_turns"),
             "is_error": bool(out.get("is_error")) or proc.returncode != 0, "result": result[-2000:],
-            "usage": out.get("usage"), "denied": _denied(out)}
+            "usage": out.get("usage"), "denied": _denied(out),
+            "session_id": out.get("session_id") or (watch.state["session_id"] if watch else None)}
 
 
 def audit(project: Project, before: dict[Path, str | None]) -> list[str]:
@@ -894,7 +934,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                  **{k: step[k] for k in ("command", "args", "phase", "why")}, prompt=label,
                  model=step_model(step, cfg, cycle),
                  heads={display(project.root, r) or ".": h for r, h in heads.items()})
-            outcome = run_step(project, step, cfg, cycle, run_id)
+            outcome = run_step(project, step, cfg, cycle, run_id, len(steps) + 1)
             spent += float(outcome["cost_usd"] or 0)
             by_phase[str(step["phase"])] = by_phase.get(str(step["phase"]), 0.0) + float(outcome["cost_usd"] or 0)
             cycle = reload()

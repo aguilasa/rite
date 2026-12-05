@@ -203,6 +203,15 @@ audit found and what the driver did after it (verifications, weak criteria, drop
 stashes); why the run stopped with one line on what lets it go on; the tasks worth a look; the
 runs before it; and the decisions that wait. The list of cycles marks the ones being driven.
 
+While a step runs, its session is read as it prints (`[run].live`, on by default: the step is started
+with `--output-format stream-json`). The board shows the step's last actions — the command a Bash call
+runs, the file an edit touches, which subagent did it —, the subagents at work, turns and tokens, the
+commits made so far, and warns when the session has printed nothing for five minutes. Only the run
+is fetched again as it moves, not the whole cycle. What a step runs may quote the project: a board
+bound to another address than this machine (`--host`) serves the counters only, unless started with
+`--show-activity`. Each step's raw stream is kept beside the journal, in `run-<cycle>/<run>-<n>.jsonl`,
+for the last five runs. Past `step_timeout_s` the session is killed with everything it started.
+
 ## Unattended, on a schedule
 
 `rite run` is a plain program: anything that starts a command can start it, and it resumes from the

@@ -8,6 +8,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -138,13 +139,13 @@ class BoardTest(unittest.TestCase):
     def test_a_status_change_is_pushed(self):
         q = self.board.subscribe()
         self.fx.rite("mark", "ALP-TASK-01", "blocked", "--reason", "waiting")
-        self.assertEqual(q.get(timeout=5), {"folders": ["docs/rite/cycles/alpha"], "cycles": False})
+        self.assertEqual(q.get(timeout=5), {"folders": ["docs/rite/cycles/alpha"], "run": [], "cycles": False})
 
     def test_a_new_cycle_changes_the_list(self):
         q = self.board.subscribe()
         write(self.root / "docs/rite/cycles/gamma/progress.json",
               '{"schema": 1, "cycle": "gamma", "prefix": "GAM", "tasks": []}')
-        self.assertEqual(q.get(timeout=5), {"folders": ["docs/rite/cycles/gamma"], "cycles": True})
+        self.assertEqual(q.get(timeout=5), {"folders": ["docs/rite/cycles/gamma"], "run": [], "cycles": True})
 
     def test_the_watcher_outlives_a_broken_state_file(self):
         q = self.board.subscribe()
@@ -169,7 +170,7 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(lines.get(timeout=5), "retry: 2000")
         self.fx.rite("mark", "BET-TASK-01", "in-progress")
         got = [lines.get(timeout=5) for _ in range(3)]
-        self.assertEqual(got[1:], ["event: change", 'data: {"folders": ["docs/rite/cycles/beta"], "cycles": false}'])
+        self.assertEqual(got[1:], ["event: change", 'data: {"folders": ["docs/rite/cycles/beta"], "run": [], "cycles": false}'])
 
     # --- a run, as the journal tells it ---------------------------------------------------
     def journal(self, *events):
@@ -235,6 +236,38 @@ class BoardTest(unittest.TestCase):
         self.assertEqual([(p["id"], p["steps"], p["stop"], p["cost_usd"]) for p in run["previous"]],
                          [("r0", 1, "max-steps", 0.5)])
         self.assertEqual(run["dropped"], [])
+
+    def test_what_the_step_under_way_does_is_served_and_pushed_apart_from_the_cycle(self):
+        from rite_lib import live, run as runmod
+        project, cycle = self.journal(
+            ("start", {"pid": os.getpid(), "repos": {".": str(self.root)}}),
+            ("step-start", {"n": 1, "command": "execute", "prompt": "/rite:execute alpha",
+                            "heads": {".": self.fx.git("rev-parse", "HEAD").strip()}}))
+        folder = runmod.run_dir(project)
+        (folder / "run-alpha.lock").write_text(str(os.getpid()), encoding="ascii")
+        self.addCleanup(lambda: (folder / "run-alpha.lock").unlink(missing_ok=True))
+        time.sleep(0.3)  # the watcher has seen the journal
+        q = self.board.subscribe()
+        watch = live.Live(folder, "alpha", "r1", 1, every=0)
+        self.addCleanup(watch.close)
+        watch.feed(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "make check"}}]}}))
+        self.assertEqual(q.get(timeout=5), {"folders": [], "run": ["docs/rite/cycles/alpha"], "cycles": False})
+        (self.root / "new.txt").write_text("x", encoding="utf-8")
+        self.fx.git("add", "new.txt")
+        self.fx.git("commit", "-q", "-m", "feat: a commit of the step")
+        got = self.get("/api/run?folder=docs%2Frite%2Fcycles%2Falpha")
+        current = got["run"]["current"]
+        self.assertEqual((got["folder"], current["live"]["activity"][0]["text"], current["live"]["tools"]),
+                         ("docs/rite/cycles/alpha", "make check", 1))
+        self.assertEqual([c["subject"] for c in current["commits"]], ["feat: a commit of the step"])
+        self.board.show_activity = False  # served to other machines: the counters, not the commands
+        hidden = self.run_of()["current"]["live"]
+        self.assertEqual((hidden.get("activity"), hidden["tools"], hidden["hidden"]), (None, 1, True))
+        watch.feed(json.dumps({"type": "assistant", "message": {"content": []}}))
+        other = live.Live(folder, "alpha", "another-run", 1, every=0)  # a file some other step left
+        self.addCleanup(other.close)
+        self.assertNotIn("live", self.run_of()["current"])
 
     def test_every_view_mounts_in_a_browser(self):
         """The page itself, in a real browser: needs Chrome and the CDN, so it runs only when asked."""

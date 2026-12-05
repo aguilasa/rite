@@ -113,6 +113,8 @@ DEFAULTS: dict = {
     # look where the first did not, before its phase is reviewed as a whole
     # control: after a step closes tasks, their done criteria are run at the commit before the work; one
     # that passed there already measures nothing, and is listed for the user at the gate
+    # live: a step's output is read as it comes (stream-json), so the board shows what it is doing and
+    # the raw stream is kept beside the journal; false waits for the one JSON object at the end
     # verify: after a step closes fixes, the Verification of every closed fix of the same task is run again
     "run": {"claude": "claude", "model": "", "model_execute": "", "model_review": "", "model_fix": "",
             "permission_mode": "acceptEdits", "allowed_tools": [], "auto_allow": True, "skip_permissions": False,
@@ -121,7 +123,7 @@ DEFAULTS: dict = {
             "worktree": False, "worktree_bash": True, "control": True,
             "notify": "", "phase_budget_usd": 0, "anomaly_factor": 4, "max_minor_rounds": 1,
             "model_escalate": "", "stability_runs": 3, "env_keep": [], "env_strip": True, "sandbox": False,
-            "second_review": False},
+            "second_review": False, "live": True},
 }
 
 ENUMS = {
@@ -293,7 +295,7 @@ def parse(root: Path, text: str) -> Config:
     for key in ("step_timeout_s", "budget_usd", "step_budget_usd", "phase_budget_usd", "anomaly_factor"):
         if isinstance(run[key], bool) or not isinstance(run[key], (int, float)) or run[key] < 0:
             errors.append(f"[run].{key} must be a number >= 0")
-    for key in ("skip_permissions", "verify", "auto_allow", "worktree", "worktree_bash", "control", "env_strip", "sandbox", "second_review"):
+    for key in ("skip_permissions", "verify", "auto_allow", "worktree", "worktree_bash", "control", "env_strip", "sandbox", "second_review", "live"):
         if not isinstance(run[key], bool):
             errors.append(f"[run].{key} must be true or false")
     if not isinstance(run["notify"], str) or not isinstance(run["model_escalate"], str):

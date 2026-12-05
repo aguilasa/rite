@@ -551,7 +551,7 @@ def cmd_serve(project: Project, args) -> int:
     from . import board
     return board.serve(project.root, host=args.host, port=args.port, tries=args.tries, poll=args.poll,
                        open_browser=not args.no_browser, as_json=args.json, restart=args.restart,
-                       if_stale=args.if_stale)
+                       if_stale=args.if_stale, show_activity=args.show_activity)
 
 
 def cmd_board_status(project: Project, args) -> int:
@@ -1159,6 +1159,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--poll", type=float, default=1.0, help="seconds between looks for changes (default 1)")
     s.add_argument("--no-browser", action="store_true", help="only print the URL")
     s.add_argument("--restart", action="store_true", help="stop the boards serving this repository first")
+    s.add_argument("--show-activity", action="store_true",
+                   help="with a --host others can reach: also serve what a running step runs and says "
+                        "(commands and text that may quote the project); always served on this machine")
     s.add_argument("--if-stale", action="store_true",
                    help="a board of this rite already serves this repository: report it and exit; "
                         "one of another (older) rite: restart it")

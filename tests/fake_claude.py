@@ -50,6 +50,13 @@ def main():
     cycle = args[0]
     done = lambda s: s in ("done", "skipped", "stale", "deferred")  # noqa: E731
 
+    if "stream-json" in sys.argv:  # what a real session prints while it works
+        for line in sc.get("stream", []):
+            print(json.dumps(line), flush=True)
+    if sc.get("slow"):
+        import time
+        Path(scenario_file).write_text(json.dumps(sc | {"pid": os.getpid()}))
+        time.sleep(float(sc["slow"]))
     if command in sc.get("fail", []):
         Path(scenario_file).write_text(json.dumps(sc))
         print(json.dumps({"is_error": True, "result": "the model gave up", "total_cost_usd": 0.1}))

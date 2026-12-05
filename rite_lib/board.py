@@ -73,10 +73,15 @@ def _run_summary(entries: list[dict]) -> dict:
             "stop": stop.get("reason") if stop else "interrupted", "detail": stop.get("detail") if stop else ""}
 
 
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
 class Board:
     """What the handler serves and the watcher compares: cycles read from ``root`` on each call."""
 
-    def __init__(self, root: Path, poll: float = 1.0):
+    def __init__(self, root: Path, poll: float = 1.0, show_activity: bool = True):
+        # what a step runs and says may quote the project: served to this machine, or when asked to
+        self.show_activity = show_activity
         self.root = root
         self.poll = poll
         self.stopped = threading.Event()
@@ -133,7 +138,38 @@ class Board:
         fixes = [{k: f.fields.get(k) for k in FIX_COLUMNS} for f in cycle.fixes]
         return {"name": cycle.name, "prefix": cycle.prefix, "folder": folder, "archived": cycle.archived,
                 "phases": phase.phases(cycle), "tasks": tasks, "fixes": fixes,
-                "decisions": self.decisions(cycle), "run": self.run(project, cycle)}
+                "decisions": self.decisions(cycle), "run": self.run_now(project, cycle)}
+
+    def run_of(self, folder: str) -> dict:
+        """Only the run of a cycle: what the page asks for each time the step under way says something."""
+        project, cycle = self.find(folder)
+        return {"folder": folder, "run": self.run_now(project, cycle)}
+
+    def run_now(self, project: Project, cycle: Cycle) -> dict | None:
+        """The run, and for the step under way what it is doing and the commits it made so far."""
+        from . import live, run as runmod
+        out = self.run(project, cycle)
+        current = out and out.get("current")
+        if not current:
+            return out
+        with contextlib.suppress(Exception):  # noqa: BLE001 — the step shows without its details
+            seen = live.read(runmod.run_dir(project), cycle.name)
+            if seen and (seen.get("run"), seen.get("n")) == (out["id"], current["n"]):
+                if not self.show_activity:
+                    seen = {k: v for k, v in seen.items() if k not in ("activity", "text", "agents")} | {"hidden": True}
+                current["live"] = seen
+        commits = []
+        for name, head in (current.get("heads") or {}).items():
+            where = (out.get("repos") or {}).get(name)
+            if not (where and head and Path(where).is_dir()):
+                continue
+            with contextlib.suppress(Exception):  # noqa: BLE001
+                from . import gitutil
+                log = gitutil.run(Path(where), "log", "--format=%h%x09%s", "--max-count=40", f"{head}..HEAD", check=False)
+                commits += [{"repo": name, "hash": line.split("\t", 1)[0], "subject": line.split("\t", 1)[-1]}
+                            for line in log.splitlines() if line.strip()]
+        current["commits"] = commits
+        return out
 
     @staticmethod
     def decisions(cycle: Cycle) -> list[dict]:
@@ -173,7 +209,7 @@ class Board:
         for e in last[1:]:
             kind = e.get("event")
             if kind == "step-start":
-                current = {k: e.get(k) for k in ("n", "command", "args", "phase", "why", "prompt", "model", "at")}
+                current = {k: e.get(k) for k in ("n", "command", "args", "phase", "why", "prompt", "model", "at", "heads")}
             elif kind == "step":
                 current = None
                 steps.append({k: e.get(k) for k in (
@@ -194,7 +230,7 @@ class Board:
         if brief:
             return out
         out |= {"limits": start.get("limits") or {}, "gate": start.get("gate"), "pid": start.get("pid"),
-                "worktree": start.get("worktree"), "events": events, "now": ops.now(),
+                "worktree": start.get("worktree"), "repos": start.get("repos") or {}, "events": events, "now": ops.now(),
                 "advice": runmod.advice(stop, cycle.name) if stop else "",
                 "previous": [_run_summary(r) for r in reversed(runs[:-1])][:20]}
         if start.get("worktree"):
@@ -238,9 +274,11 @@ class Board:
             files = [path / project.progress_state, path / project.fixes_state]
             files += [file for _, file, _ in project.item_files(path)]
             files.append(path / "decisions.json")
-            if journal_dir:
-                files += [journal_dir / f"run-{path.name}.jsonl", journal_dir / f"run-{path.name}.lock"]
-            out[display(project.root, path)] = tuple((f.name, *_stat(f)) for f in files)
+            run_files = ([journal_dir / f"run-{path.name}{end}" for end in (".jsonl", ".lock", ".live.json")]
+                         if journal_dir else [])
+            # two fingerprints: the cycle's state, and the run's own files, which change every second
+            out[display(project.root, path)] = (tuple((f.name, *_stat(f)) for f in files),
+                                                tuple((f.name, *_stat(f)) for f in run_files))
         return out
 
     def watch(self) -> None:
@@ -255,9 +293,12 @@ class Board:
                 print(f"rite serve: watcher: {exc}", file=sys.stderr)
                 continue
             if previous is not None:
-                folders = sorted(f for f in current.keys() | previous.keys() if current.get(f) != previous.get(f))
-                if folders:
-                    self.publish({"folders": folders, "cycles": current.keys() != previous.keys()})
+                part = lambda snap, f, i: (snap.get(f) or (None, None))[i]  # noqa: E731
+                both = current.keys() | previous.keys()
+                folders = sorted(f for f in both if part(current, f, 0) != part(previous, f, 0))
+                runs = sorted(f for f in both if f not in folders and part(current, f, 1) != part(previous, f, 1))
+                if folders or runs:  # `run`: only the run moved — the page asks for it alone
+                    self.publish({"folders": folders, "run": runs, "cycles": current.keys() != previous.keys()})
             previous = current
             self.watching.set()
 
@@ -306,6 +347,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, board.cycles())
             elif url.path == "/api/cycle":
                 self._json(200, board.cycle(query.get("folder", "")))
+            elif url.path == "/api/run":
+                self._json(200, board.run_of(query.get("folder", "")))
             elif url.path == "/api/item":
                 self._json(200, board.item(query.get("folder", ""), query.get("id", "")))
             elif url.path == "/api/info":  # who serves: `rite board-status` asks it
@@ -389,7 +432,7 @@ def url_of(server: _Server) -> str:
 
 
 def serve(root: Path, *, host: str = "127.0.0.1", port: int | None = None, tries: int = 100, poll: float = 1.0,
-          open_browser: bool = True, as_json: bool = False, restart: bool = False,
+          open_browser: bool = True, as_json: bool = False, restart: bool = False, show_activity: bool = False,
           if_stale: bool = False) -> int:
     """Serve until Ctrl+C (or SIGTERM). The socket listens once ``bind`` returns, so the browser opens
     on a ready server; the URL is printed first, for whoever runs this in the background.
@@ -412,7 +455,7 @@ def serve(root: Path, *, host: str = "127.0.0.1", port: int | None = None, tries
             restarted.append({"pid": b["pid"], "version": b.get("version")})
         if port is None:
             port = next((b["port"] for b in found if b.get("port")), None)
-    board = Board(root, poll)
+    board = Board(root, poll, show_activity=show_activity or host in LOCAL_HOSTS)
     server = bind(host, 3000 if port is None else port, tries)
     server.board = board
     url = url_of(server)

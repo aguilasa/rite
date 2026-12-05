@@ -6,6 +6,14 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ### Added
 
+- **The board shows what a running step is doing**: `rite run` starts each session with
+  `--output-format stream-json` and reads it as it prints (`[run].live`, on by default). A cycle's
+  page shows the step's last actions (the command, the file, which subagent), the subagents at work,
+  turns and tokens, the commits made so far, and warns after five minutes without output; only the
+  run is fetched as it moves (`/api/run`, its own event). Each step's raw stream is kept beside the
+  journal for the last five runs. A board bound to another address serves the counters only, unless
+  started with `rite serve --show-activity`.
+- **A step past `step_timeout_s` is killed with everything it started**, not only abandoned.
 - **The board shows a run while it runs**: the journal of `rite run` gets a `step-start` before each
   session and its `start` carries the limits in force, so a cycle's page shows the step under way and
   for how long, spending against the budget, steps against `max_steps` and the step's time against

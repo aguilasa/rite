@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import sys
 import unittest
 from pathlib import Path
@@ -483,6 +484,46 @@ class RunTest(unittest.TestCase):
         self.assertIn("/.git/rite/", log["journal"])
         self.assertEqual(log["entries"][2]["cost_usd"], 0.5)
         self.assertEqual(self.fx.git("status", "--porcelain"), "")
+
+    def test_a_step_is_read_as_it_runs_and_its_stream_is_kept(self):
+        said = [{"type": "system", "subtype": "init", "session_id": "s-1", "model": "fake"},
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "make check"}}],
+                    "usage": {"output_tokens": 5}}}]
+        self.given(stream=said)
+        res = self.run_cycle("--max-steps", "1", code=1)
+        self.assertEqual((res["steps"][0]["session_id"], res["steps"][0]["cost_usd"]), ("s-1", 0.5))
+        kept = sorted((self.root / ".git/rite/run-alpha").glob("*.jsonl"))
+        self.assertEqual([p.name for p in kept], [f"{res['run']}-01.jsonl"])
+        lines = [json.loads(line) for line in kept[0].read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(lines[:2], said)
+        self.assertEqual(lines[-1]["result"], "done")
+        self.assertFalse((self.root / ".git/rite/run-alpha.live.json").exists())  # the step ended
+
+    def test_without_live_a_step_is_one_json_object_at_its_end(self):
+        self.configure("live = false\n")
+        self.given(stream=[{"type": "system", "subtype": "init", "session_id": "s-1"}])
+        res = self.run_cycle("--max-steps", "1", code=1)
+        self.assertEqual((res["steps"][0]["cost_usd"], res["steps"][0]["session_id"]), (0.5, None))
+        self.assertFalse((self.root / ".git/rite/run-alpha").exists())
+
+    @unittest.skipUnless(os.name == "posix", "the session is killed with its process group")
+    def test_a_step_past_its_time_is_killed_not_waited_for(self):
+        self.configure("step_timeout_s = 1\n")
+        self.given(slow=60)
+        started = time.monotonic()
+        res = self.run_cycle(code=1)
+        self.assertEqual(res["stop"]["reason"], "timeout")
+        self.assertLess(time.monotonic() - started, 30)
+        pid = json.loads(self.scenario.read_text(encoding="utf-8"))["pid"]
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f"the session (pid {pid}) outlived its step")
 
     def test_a_second_driver_on_the_same_cycle_is_refused(self):
         lock = self.root / ".git/rite/run-alpha.lock"
