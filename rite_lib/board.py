@@ -64,6 +64,34 @@ def _event_text(e: dict) -> str:
     return str(kind)
 
 
+STAGES = (("execute", ("execute", "execute-phase", "execute-batch")), ("review", ("review", "review-all", "second-review")),
+          ("fix", ("fix", "fix-all")), ("phase review", ("review-phase",)))
+
+
+def _rail(cycle: Cycle, steps: list[dict], current: dict | None, only_phase: str | None) -> dict | None:
+    """Where a phase is on its way — execute, review, fix, the phase's review — from the cycle's state:
+    `done`, `now` (a step runs it), `todo` (work waits there) or `—` (nothing for it to do)."""
+    from . import run as runmod
+    from .stats import items_in
+    phases = [p for p in phase.phases(cycle) if only_phase is None or p == only_phase]
+    at = str(current["phase"]) if current and current.get("phase") else next(
+        (p for p in phases if not runmod.review_file(cycle, p).is_file()), None)
+    if at is None:
+        return None
+    tasks, fixes = items_in(cycle, [at])
+    waits = {"execute": any(t.status in ("pending", "in-progress", "blocked") for t in tasks),
+             "review": any(t.status == "done" and t.fields.get("reviewed_on") == "pending" for t in tasks),
+             "fix": any(f.status in ("pending", "in-progress") for f in fixes),
+             "phase review": not runmod.review_file(cycle, at).is_file()}
+    ran = {s.get("command") for s in steps if str(s.get("phase")) == at}
+    stages = []
+    for name, commands in STAGES:
+        state = ("now" if current and current.get("command") in commands else "todo" if waits[name]
+                 else "done" if ran & set(commands) or name == "execute" and tasks or name == "phase review" else "—")
+        stages.append({"name": name, "state": state})
+    return {"phase": at, "stages": stages, "phases": phases}
+
+
 def _run_summary(entries: list[dict]) -> dict:
     steps = [e for e in entries if e.get("event") == "step"]
     stop = next((e for e in reversed(entries) if e.get("event") == "stop"), None)
@@ -127,8 +155,40 @@ class Board:
                 return project, project.load_cycle(path, archived=archived)
         raise LookupError(f"no cycle at {folder!r}")
 
+    @staticmethod
+    def _run_root(project: Project, name: str) -> Path | None:
+        """The checkout the cycle's last run worked in, when that is not this one and still exists."""
+        from . import run as runmod
+        try:
+            path = runmod.run_dir(project) / f"run-{name}.jsonl"
+            starts = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+                      if '"event": "start"' in line]
+        except (OSError, ValueError, RiteError):
+            return None
+        start = starts[-1] if starts else {}
+        root = Path(str(start.get("root"))) if start.get("worktree") and start.get("root") else None
+        return root if root and (root / "rite.toml").is_file() else None
+
+    def view(self, project: Project, cycle: Cycle) -> tuple[Project, Cycle, dict | None]:
+        """Where to read a cycle from. A run in a checkout of its own commits there: until it lands,
+        this checkout's items are behind, and the page would show nothing moving."""
+        from . import run as runmod
+        root = self._run_root(project, cycle.name) if not cycle.archived else None
+        if root is None:
+            return project, cycle, None
+        try:
+            info = runmod.worktree_info(project, cycle)
+            if not info or not info.get("ahead"):
+                return project, cycle, None
+            inside = Project(config.load(root))
+            return inside, inside.resolve_cycle(cycle.name), {"branch": info["branch"], "ahead": info["ahead"],
+                                                               "land": info["land"], "path": str(root)}
+        except Exception:  # noqa: BLE001 — a checkout half gone: show this one
+            return project, cycle, None
+
     def cycle(self, folder: str) -> dict:
-        project, cycle = self.find(folder)
+        home, mine = self.find(folder)
+        project, cycle, viewing = self.view(home, mine)
         fix_fields = [f.fields for f in cycle.fixes]
         derived = {"depends_on": lambda t: t.depends_on,
                    "review": lambda t: render_md.review_status(t.fields, fix_fields)}
@@ -137,12 +197,13 @@ class Board:
                  for n, t in enumerate(cycle.tasks)]
         fixes = [{k: f.fields.get(k) for k in FIX_COLUMNS} for f in cycle.fixes]
         return {"name": cycle.name, "prefix": cycle.prefix, "folder": folder, "archived": cycle.archived,
-                "phases": phase.phases(cycle), "tasks": tasks, "fixes": fixes,
-                "decisions": self.decisions(cycle), "run": self.run_now(project, cycle)}
+                "phases": phase.phases(cycle), "tasks": tasks, "fixes": fixes, "viewing": viewing,
+                # the queue is answered here, and a run reads the answers when it starts again
+                "decisions": self.decisions(mine) or self.decisions(cycle), "run": self.run_now(project, cycle)}
 
     def run_of(self, folder: str) -> dict:
         """Only the run of a cycle: what the page asks for each time the step under way says something."""
-        project, cycle = self.find(folder)
+        project, cycle, _ = self.view(*self.find(folder))
         return {"folder": folder, "run": self.run_now(project, cycle)}
 
     def run_now(self, project: Project, cycle: Cycle) -> dict | None:
@@ -238,6 +299,16 @@ class Board:
                 info = runmod.worktree_info(project, cycle)
                 if info:
                     out["worktree"] = {**start["worktree"], "ahead": info.get("ahead"), "land": info.get("land")}
+        with contextlib.suppress(Exception):  # noqa: BLE001
+            out["rail"] = _rail(cycle, steps, current if running else None, start.get("phase"))
+            out["estimate"] = {k: v for k, v in runmod.estimate(cycle, entries, start.get("phase")).items()
+                               if k in ("steps", "low_usd", "high_usd", "basis")}
+            if not running:  # what would run next, were it started again: read from the state, costs nothing
+                acked = {str(e.get("phase")) for e in entries if e.get("event") == "stop" and e.get("reason") == "gate"}
+                nxt = runmod.next_step(cycle, gate=start.get("gate") or "human", acked=acked,
+                                       only_phase=start.get("phase"))
+                out["next"] = ({"prompt": nxt["prompt"], "why": nxt["why"]} if nxt["kind"] == "step"
+                               else {"stop": nxt["reason"], "why": nxt["detail"]})
         if not running:  # what a finished run asks the user to read; measured, so not while files move
             with contextlib.suppress(Exception):
                 from . import risk
@@ -251,7 +322,7 @@ class Board:
         return out
 
     def item(self, folder: str, item_id: str) -> dict:
-        project, cycle = self.find(folder)
+        project, cycle, _ = self.view(*self.find(folder))
         item = cycle.by_id().get(item_id)
         if item is None:
             raise LookupError(f"no item {item_id!r} in {folder!r}")
@@ -276,6 +347,13 @@ class Board:
             files.append(path / "decisions.json")
             run_files = ([journal_dir / f"run-{path.name}{end}" for end in (".jsonl", ".lock", ".live.json")]
                          if journal_dir else [])
+            there = self._run_root(project, path.name) if journal_dir else None
+            if there:  # the run's own checkout: its items are the ones that move
+                with contextlib.suppress(Exception):  # noqa: BLE001
+                    inside = Project(config.load(there))
+                    twin = inside.root / path.relative_to(project.root)
+                    files += [twin / inside.progress_state, twin / inside.fixes_state, twin / "decisions.json"]
+                    files += [file for _, file, _ in inside.item_files(twin)]
             # two fingerprints: the cycle's state, and the run's own files, which change every second
             out[display(project.root, path)] = (tuple((f.name, *_stat(f)) for f in files),
                                                 tuple((f.name, *_stat(f)) for f in run_files))

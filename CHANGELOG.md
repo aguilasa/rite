@@ -6,6 +6,12 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ### Added
 
+- **The board places a run in its phase and follows it into its own checkout**: a rail (execute →
+  review → fix → phase review) marks where the run is; the steps left are priced by the repository's
+  own history; a stopped run names the step a new start would run. A run with `--worktree` is shown
+  from its checkout until it lands — this checkout's items do not move before `--land`, and the page
+  showed nothing happening. The tab's title carries the run's state and `notify me` asks the browser
+  to say when the run stops or queues a decision.
 - **The board shows what a running step is doing**: `rite run` starts each session with
   `--output-format stream-json` and reads it as it prints (`[run].live`, on by default). A cycle's
   page shows the step's last actions (the command, the file, which subagent), the subagents at work,
@@ -97,6 +103,10 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ### Fixed
 
+- **`rite permissions` no longer makes rules of spans that are not commands**: a bullet's first code
+  span was taken as its command whenever it had a space, so `[Graphics] RacingLine=off` and `require
+  … >0` became `Bash(…)` rules. It is one only when it starts with a program name and carries no
+  placeholder.
 - **`rite serve --restart` no longer stops the shell that started it**: a board started before boards
   announced themselves is found by its process, and any command line containing `bin/rite.py serve`
   counted — the shell running `nohup … rite.py serve --restart &` included. Only a process whose

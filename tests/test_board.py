@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -268,6 +269,45 @@ class BoardTest(unittest.TestCase):
         other = live.Live(folder, "alpha", "another-run", 1, every=0)  # a file some other step left
         self.addCleanup(other.close)
         self.assertNotIn("live", self.run_of()["current"])
+
+    def test_the_rail_of_the_phase_the_estimate_and_what_would_run_next(self):
+        self.journal(("start", {"gate": "human"}),
+                     ("step-start", {"n": 1, "command": "execute-phase", "phase": "1", "prompt": "/rite:execute-phase alpha 1"}))
+        run = self.run_of()  # the driver died in the step: nothing runs, the state says what is left
+        self.assertEqual(run["rail"]["phase"], "1")
+        self.assertEqual([(s["name"], s["state"]) for s in run["rail"]["stages"]],
+                         [("execute", "todo"), ("review", "—"), ("fix", "—"), ("phase review", "todo")])
+        self.assertEqual(run["estimate"]["steps"][0], "execute-phase")
+        self.assertGreater(run["estimate"]["high_usd"], run["estimate"]["low_usd"])
+        self.assertTrue(run["next"]["prompt"].startswith("/rite:execute"))
+
+    def test_a_run_in_its_own_checkout_is_shown_from_there_until_it_lands(self):
+        from rite_lib import run as runmod
+        home = self.board.project()
+        cycle = home.resolve_cycle("alpha")
+        cache = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.root.parent / f"{self.root.name}-cache")})
+        cache.start()
+        self.addCleanup(cache.stop)
+        self.addCleanup(lambda: shutil.rmtree(os.environ["XDG_CACHE_HOME"], ignore_errors=True))
+        self.fx.git("add", "-A")
+        self.fx.git("commit", "-q", "-m", "chore: the archive of the fixture")
+        inside, there = runmod.prepare_worktree(home, cycle)
+        runmod._log(home, cycle, "r1", "start", root=str(inside.root),
+                    worktree={"path": str(inside.root), "branch": runmod.branch_name(cycle)})
+        folder = "docs%2Frite%2Fcycles%2Falpha"
+        self.assertIsNone(self.get(f"/api/cycle?folder={folder}")["viewing"])  # nothing ahead: this checkout
+        time.sleep(0.3)
+        q = self.board.subscribe()
+        from fixtures import rite
+        code, out, err = rite(inside.root, "begin", "task", "--id", "ALP-TASK-01", "--cycle", "alpha")
+        self.assertEqual(code, 0, err + out)
+        subprocess.run(["git", "-C", str(inside.root), "commit", "-q", "-am", "chore: begin"], check=True)
+        self.assertIn("docs/rite/cycles/alpha", q.get(timeout=5)["folders"])  # the watcher follows that checkout
+        got = self.get(f"/api/cycle?folder={folder}")
+        self.assertEqual((got["viewing"]["ahead"], got["viewing"]["branch"]), (1, "rite/run-alpha"))
+        self.assertEqual(got["tasks"][0]["status"], "in-progress")
+        self.assertEqual(home.resolve_cycle("alpha").tasks[0].status, "pending")  # here nothing moved
+        self.assertEqual(self.get(f"/api/item?folder={folder}&id=ALP-TASK-01")["status"], "in-progress")
 
     def test_every_view_mounts_in_a_browser(self):
         """The page itself, in a real browser: needs Chrome and the CDN, so it runs only when asked."""

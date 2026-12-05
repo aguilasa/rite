@@ -375,6 +375,18 @@ class RunTest(unittest.TestCase):
         self.assertIn("Bash(git commit:*)", generated)
         self.assertFalse([r for r in generated if "push" in r or "reset" in r or "git clean" in r])
 
+    def test_a_bullets_span_is_a_rule_only_when_it_reads_as_a_command(self):
+        task = next(self.cyc.glob("01-*.md"))
+        task.write_text(task.read_text(encoding="utf-8") + "\n- [ ] `make check` exits 0\n"
+                        "- [ ] `[Graphics] RacingLine=off` is written to the ini\n"
+                        "- [ ] the build prints `require … >0`\n- [ ] `./tools/smoke.sh --fast` passes\n"
+                        "- [ ] `MODE=x make` is how it is built\n", encoding="utf-8")
+        _, out, _ = self.fx.rite("permissions", "alpha", "--json")
+        generated = json.loads(out)["generated"]
+        self.assertIn("Bash(make check)", generated)
+        self.assertIn("Bash(./tools/smoke.sh --fast:*)", generated)
+        self.assertFalse([r for r in generated if "Graphics" in r or "…" in r or "MODE=" in r])
+
     def test_auto_allow_off_gives_only_what_is_configured(self):
         self.configure('auto_allow = false\nallowed_tools = ["Bash(make:*)"]\n')
         self.given()

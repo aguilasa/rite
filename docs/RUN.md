@@ -212,6 +212,13 @@ bound to another address than this machine (`--host`) serves the counters only, 
 `--show-activity`. Each step's raw stream is kept beside the journal, in `run-<cycle>/<run>-<n>.jsonl`,
 for the last five runs. Past `step_timeout_s` the session is killed with everything it started.
 
+Around the step: the phase's rail (execute → review → fix → phase review, with where the run is),
+what the steps left would cost by this repository's own history, and — once stopped — the step a new
+start would run. A run in a checkout of its own (`--worktree`) is shown from there until it lands,
+with a line saying so: this checkout's items do not move before `--land`. The tab's title carries
+the run's state (▶ running, ■ stopped on a problem, ❓ a decision waits), and `notify me` asks the
+browser for a notification when the run stops or queues a question.
+
 ## Unattended, on a schedule
 
 `rite run` is a plain program: anything that starts a command can start it, and it resumes from the

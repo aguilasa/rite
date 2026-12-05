@@ -82,6 +82,9 @@
         <span v-if="cycle.archived" class="badge text-bg-secondary align-middle">closed</span>
       </h1>
       <p class="text-secondary"><small>{{ cycle.folder }}</small></p>
+      <div v-if="cycle.viewing" class="alert alert-secondary py-2 small">
+        Showing the run's branch <code>{{ cycle.viewing.branch }}</code>: {{ cycle.viewing.ahead }} commit(s) not here yet — <code>{{ cycle.viewing.land }}</code> brings them.
+      </div>
       <div v-if="cycle.run" class="card mb-3 run-panel" :class="cycle.run.running ? 'border-info' : ''">
         <div class="card-header d-flex flex-wrap align-items-center gap-2 py-2">
           <strong>rite run</strong>
@@ -94,7 +97,8 @@
             <span v-if="cycle.run.gate"> · gate: {{ cycle.run.gate }}</span>
             <span v-if="cycle.run.running && cycle.run.pid"> · pid {{ cycle.run.pid }}</span>
           </small>
-          <small v-if="cycle.run.worktree" class="text-secondary ms-auto">
+          <button v-if="notify === 'default'" class="btn btn-sm btn-outline-secondary py-0 ms-auto" @click="askNotify" title="A browser notification when this run stops or asks something">notify me</button>
+          <small v-if="cycle.run.worktree" class="text-secondary" :class="{ 'ms-auto': notify !== 'default' }">
             on <code>{{ cycle.run.worktree.branch }}</code><span v-if="cycle.run.worktree.ahead != null"> · {{ cycle.run.worktree.ahead }} commit(s) not landed</span>
           </small>
         </div>
@@ -113,6 +117,15 @@
               <div class="d-flex justify-content-between"><span>This step</span><span>{{ dur(since(cycle.run.current.at)) }} of {{ dur(cycle.run.limits.step_timeout_s) }}</span></div>
               <div class="progress" style="height: 6px"><div class="progress-bar" :class="barClass(since(cycle.run.current.at) / cycle.run.limits.step_timeout_s)" :style="{ width: pct(since(cycle.run.current.at) / cycle.run.limits.step_timeout_s) }"></div></div>
             </div>
+          </div>
+
+          <div v-if="cycle.run.rail" class="d-flex flex-wrap align-items-center gap-1 small mb-2">
+            <span class="text-secondary">phase {{ cycle.run.rail.phase }}<span v-if="cycle.run.rail.phases.length > 1"> of {{ cycle.run.rail.phases.join(', ') }}</span>:</span>
+            <template v-for="(st, i) in cycle.run.rail.stages" :key="st.name">
+              <span v-if="i" class="text-secondary">→</span>
+              <span class="badge" :class="{ 'text-bg-info': st.state === 'now', 'text-bg-success': st.state === 'done', 'text-bg-light border': st.state === 'todo', 'text-bg-light text-secondary': st.state === '—' }">{{ st.name }}<span v-if="st.state === 'done'"> ✓</span><span v-if="st.state === 'now'"> …</span></span>
+            </template>
+            <span v-if="cycle.run.estimate && cycle.run.estimate.steps.length" class="text-secondary ms-2" :title="'priced by ' + cycle.run.estimate.basis">about ${{ money(cycle.run.estimate.low_usd) }}–${{ money(cycle.run.estimate.high_usd) }} more for {{ cycle.run.estimate.steps.length }} step(s) left</span>
           </div>
 
           <div v-if="cycle.run.current" class="alert py-2 mb-2" :class="cycle.run.running ? 'alert-info' : 'alert-warning'">
@@ -150,6 +163,7 @@
           <div v-if="cycle.run.stop" class="mb-2">
             <div>{{ cycle.run.stop.detail }}</div>
             <div v-if="cycle.run.advice" class="small"><strong>next:</strong> {{ cycle.run.advice }}</div>
+            <div v-if="cycle.run.next && cycle.run.next.prompt" class="small text-secondary">started again, it would run <code>{{ cycle.run.next.prompt }}</code> — {{ cycle.run.next.why }}</div>
             <div v-if="cycle.run.worktree && cycle.run.worktree.land && cycle.run.worktree.ahead" class="small"><strong>to take the work:</strong> <code>{{ cycle.run.worktree.land }}</code></div>
           </div>
 
@@ -470,7 +484,8 @@
       const sort = { tasks: { key: 'phase', dir: 'asc' }, fixes: { key: 'origin', dir: 'asc' } };
       return { route, conn: 'connecting', error: '', cycles: null, cycle: null, item: null,
                flashing: new Set(), filters, showFilters, sort, FIELDS, HAS_LABEL,
-               now: Date.now(), skew: 0, openSteps: new Set() };
+               now: Date.now(), skew: 0, openSteps: new Set(),
+               notify: 'Notification' in window ? Notification.permission : 'unsupported' };
     },
     computed: {
       current() { return this.filters[this.route.tab]; },
@@ -586,10 +601,12 @@
           } else if (r.view === 'cycle') {
             const data = await this.fetchJson('/api/cycle?folder=' + encodeURIComponent(r.folder));
             if (!data) return;
-            this.flash(this.cycle && this.cycle.folder === data.folder ? this.cycle : null, data);
+            const before = this.cycle && this.cycle.folder === data.folder ? this.cycle : null;
+            this.flash(before, data);
             if (data.run && data.run.now) this.skew = Date.parse(data.run.now) - Date.now();
             this.cycle = data; this.error = '';
-            document.title = data.name + ' — Rite board';
+            this.tell(before, data);
+            this.retitle();
           } else {
             const data = await this.fetchJson('/api/item?folder=' + encodeURIComponent(r.folder)
                                               + '&id=' + encodeURIComponent(r.id));
@@ -606,9 +623,30 @@
           const data = await this.fetchJson('/api/run?folder=' + encodeURIComponent(this.route.folder));
           if (!data || !this.cycle || this.cycle.folder !== data.folder) return;
           if (data.run && data.run.now) this.skew = Date.parse(data.run.now) - Date.now();
+          const before = { name: this.cycle.name, run: this.cycle.run, decisions: this.cycle.decisions };
           this.cycle.run = data.run;
+          this.tell(before, this.cycle);
+          this.retitle();
         } catch (e) { /* the next change asks again */ }
       },
+      // the tab says what the run is at, so it is seen from another tab
+      retitle() {
+        const c = this.cycle, run = c && c.run;
+        const mark = c.decisions && c.decisions.length ? '❓ ' : run && run.running ? '▶ ' : run && run.stop && !['done', 'gate', 'phase-done'].includes(run.stop.reason) ? '■ ' : '';
+        document.title = mark + c.name + (run && run.running && run.current ? ' · step ' + run.current.n : '') + ' — Rite board';
+      },
+      // a run that stops or a question that arrives is said once, by the browser, when it was allowed to
+      tell(before, after) {
+        if (!before || !('Notification' in window) || Notification.permission !== 'granted') return;
+        const was = before.run, now = after.run;
+        if (was && now && was.running && !now.running)
+          new Notification('rite run ' + after.name + ': ' + (now.stop ? 'stopped — ' + now.stop.reason : 'interrupted'),
+                           { body: now.stop ? now.stop.detail : '', tag: 'rite-run-' + after.name });
+        const asked = (after.decisions || []).filter(d => !(before.decisions || []).some(b => b.id === d.id));
+        if (asked.length)
+          new Notification(asked.length + ' decision(s) wait in ' + after.name, { body: asked[0].question, tag: 'rite-decision-' + after.name });
+      },
+      askNotify() { Notification.requestPermission().then(p => { this.notify = p; }); },
       // rows whose status changed since the last load blink for two seconds
       flash(before, after) {
         if (!before) return;

@@ -15,6 +15,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -379,6 +380,17 @@ GIT_ALLOWED = ("status", "diff", "log", "show", "add", "commit", "rev-parse", "l
 READ_ONLY = ("echo", "head", "tail", "grep", "cat", "ls", "wc", "cd", "pwd", "test", "true", "sort", "uniq", "diff")
 
 
+_PROGRAM = re.compile(r"(?:\.{1,2}/|~/|/)?[A-Za-z0-9_][\w.+\-]*(?:/[\w.+\-]+)*")
+
+
+def _is_command(span: str) -> bool:
+    """Whether a code span of a bullet reads as a command line: a program and at least one argument.
+    A bullet's first span is as often a setting (`[Graphics] RacingLine=off`) or an expected output
+    with a placeholder (`require … >0`), and a rule for those allows nothing and hides the real ones."""
+    words = span.split()
+    return len(words) > 1 and bool(_PROGRAM.fullmatch(words[0])) and "…" not in span and "=" not in words[0]
+
+
 def allow_list(project: Project, cycle: Cycle | None = None) -> list[str]:
     """The Bash a step needs, from what the repository itself declares: Rite's own CLI, the git a cycle
     uses (nothing that rewrites, discards or sends), the gates, and the `$ ` commands written in the
@@ -397,7 +409,7 @@ def allow_list(project: Project, cycle: Cycle | None = None) -> list[str]:
             commands += compose._shell_lines(text)[0]
             # a criterion or a verification written as a bullet names its command in its first code span
             commands += [span.group(1) for line in text.splitlines() if compose.BULLET.match(line)
-                         for span in [compose.CODE_SPAN.search(line)] if span and " " in span.group(1)]
+                         for span in [compose.CODE_SPAN.search(line)] if span and _is_command(span.group(1))]
     for command in dict.fromkeys(c.strip() for c in commands):
         if command and "\n" not in command:
             rules += [f"Bash({command})", f"Bash({command}:*)"]
