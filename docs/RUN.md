@@ -46,7 +46,7 @@ waits only on you does not hold the next one: what can run, runs.
 | `no-progress` | a step changed nothing — the same step would run again | 1 |
 | `step-failed`, `timeout` | the session failed, or ran past `[run].step_timeout_s` | 1 |
 | `check` | the step left the bookkeeping inconsistent (`rite check --quick`) | 1 |
-| `audit` | the step left uncommitted files, rewrote history, or committed a guarded path | 1 |
+| `audit` | the step left uncommitted files, rewrote history, committed a read-only path, or committed a generated path its `check` rejects | 1 |
 | `max-steps`, `budget` | `[run].max_steps`, `[run].budget_usd` or `[run].phase_budget_usd` reached | 1 |
 | `anomaly` | a step cost several times the median of its kind (`[run].anomaly_factor`) | 1 |
 
@@ -192,8 +192,12 @@ network. The step's rules forbid a push, and the audit below still runs; for cod
 use a container.
 
 After every step the driver checks, without a model: nothing uncommitted is left in any repository
-of the project, no history was rewritten, and no commit of the step touched a path of
-`[guards]` — a path written from the shell, which the edit hook cannot see, is caught here.
+of the project, no history was rewritten, and no commit of the step touched a read-only path of
+`[guards]` — a path written from the shell, which the edit hook cannot see, is caught here. A
+generated path in a commit is judged by its entry's `check`, run in the path's repository: a build
+that runs the generator changes its output, and that is no fault. An entry with no `check` cannot
+tell the generator from a hand: the change is noted in the step's record (`generated`) and the run
+goes on.
 
 The board (`/rite:board`) shows the last run of a cycle as it happens: the step that runs now and
 for how long (the journal gets a `step-start` before each session), what was spent against the

@@ -275,7 +275,7 @@ class Board:
                 current = None
                 steps.append({k: e.get(k) for k in (
                     "n", "command", "phase", "why", "prompt", "seconds", "cost_usd", "turns", "changed", "at",
-                    "closed", "opened", "denied", "audit", "check_errors", "timed_out", "is_error", "exit_code")}
+                    "closed", "opened", "denied", "audit", "generated", "check_errors", "timed_out", "is_error", "exit_code")}
                     | {"usage": _tokens(e.get("usage")), "result": str(e.get("result") or "")[-1500:], "events": []})
             elif kind != "stop":
                 event = {"at": e.get("at"), "event": kind, "text": _event_text(e), "item": e.get("item") or e.get("id")}

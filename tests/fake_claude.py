@@ -66,6 +66,11 @@ def main():
         print(json.dumps({"is_error": False, "result": "Bash asked for approval", "total_cost_usd": 0.5,
                           "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "make all"}}]}))
         return
+    if command in sc.get("generated", []):  # a build that ran the generator, its output committed
+        (REPO / "src/gen").mkdir(parents=True, exist_ok=True)
+        (REPO / "src/gen/out.py").write_text("x\n")
+        git("add", "src/gen/out.py")
+        git("commit", "-q", "-m", "feat: regenerate")
     if command in sc.get("noop", []):
         pass
     elif command in sc.get("dirty", []):

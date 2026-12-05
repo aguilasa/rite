@@ -111,6 +111,11 @@ All notable changes to this project are documented here. Versions follow [SemVer
   announced themselves is found by its process, and any command line containing `bin/rite.py serve`
   counted — the shell running `nohup … rite.py serve --restart &` included. Only a process whose
   program is the launcher, or the interpreter running it, is a board.
+- **`rite run` no longer stops because a build regenerated a file**: a `[[guards.generated]]` path
+  changed by a step's commit was reported as a guarded path, also when the generator itself wrote it
+  (a build that runs it on every configure). The entry's `check` now decides — the run stops only
+  when it fails — and an entry without one is noted in the step's record (`generated`) and on the
+  board. Read-only paths stop the run as before. Found by the first real run on a product.
 - **A result noted after a Verification command is not run as part of it**: `$ make check   ->  5
   passed` used to reach the shell with its `->`, which redirected the output into a file named after
   the note and gave a red verdict to a repair that worked. What follows two spaces and an arrow (`->`,

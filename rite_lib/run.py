@@ -556,9 +556,30 @@ def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None
             "session_id": out.get("session_id") or (watch.state["session_id"] if watch else None)}
 
 
-def audit(project: Project, before: dict[Path, str | None]) -> list[str]:
-    """What a step must not leave: uncommitted files, or a guarded path changed in its commits. The
-    hook sees Edit and Write only; a path written from the shell is caught here, after the fact."""
+def _generator_check(root: Path, command: str) -> str | None:
+    """Run the `check` of a `[[guards.generated]]` entry in its repository: None when it exits 0,
+    otherwise why the output is not the generator's."""
+    shell = compose.find_bash() or (["cmd", "/c"] if os.name == "nt" else ["sh", "-c"])
+    try:
+        proc = subprocess.run([*shell, command], cwd=root, capture_output=True, text=True, timeout=600,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"`{command}` did not run: {exc}"
+    if proc.returncode == 0:
+        return None
+    said = (proc.stderr.strip() or proc.stdout.strip()).splitlines()
+    return f"`{command}` exited {proc.returncode}" + (f": {said[-1][:200]}" if said else "")
+
+
+def audit(project: Project, before: dict[Path, str | None], notes: list[str] | None = None) -> list[str]:
+    """What a step must not leave: uncommitted files, a read-only path changed in its commits, or a
+    generated path that is not its generator's output. The hook sees Edit and Write only; a path
+    written from the shell is caught here, after the fact.
+
+    A generated path in a commit is not by itself a fault: a build that runs the generator changes it,
+    and that is how it is meant to change. Its entry's `check` decides (run once per entry, in the
+    path's repository); an entry without one cannot be told from a hand edit, so the change is said in
+    ``notes`` and the run goes on."""
     problems: list[str] = []
     for root in _repos(project):
         name = display(project.root, root) or "."
@@ -572,11 +593,29 @@ def audit(project: Project, before: dict[Path, str | None]) -> list[str]:
         if not gitutil.is_ancestor(root, old, new):
             problems.append(f"{name}: history was rewritten (HEAD {old[:7]} is not an ancestor of {new[:7]})")
             continue
+        generated: dict[tuple, list[str]] = {}  # (pattern, generator, check) -> paths
         for rel in gitutil.run(root, "diff", "--name-only", old, new).splitlines():
             verdict = guard.classify(project.cfg, root / rel)
-            if verdict["blocked"] and verdict["kind"] != "state":
-                problems.append(f"{name}: {rel} is {verdict['kind'].replace('_', '-')} ({verdict['pattern']}) "
-                                "and a commit of this step changed it")
+            if not verdict["blocked"] or verdict["kind"] == "state":
+                continue
+            if verdict["kind"] == "generated":
+                generated.setdefault((verdict["pattern"], verdict["generator"], verdict["check"]), []).append(rel)
+                continue
+            problems.append(f"{name}: {rel} is {verdict['kind'].replace('_', '-')} ({verdict['pattern']}) "
+                            "and a commit of this step changed it")
+        checked: dict[str, str | None] = {}
+        for (pattern, generator, check), paths in generated.items():
+            shown = paths[0] + (f" (+{len(paths) - 1})" if len(paths) > 1 else "")
+            if not check:
+                if notes is not None:
+                    notes.append(f"{name}: {shown} is generated ({pattern}) and a commit of this step changed it; "
+                                 f"no `check` says whether {generator} wrote it")
+                continue
+            if check not in checked:
+                checked[check] = _generator_check(root, check)
+            if checked[check]:
+                problems.append(f"{name}: {shown} is generated ({pattern}), a commit of this step changed it "
+                                f"and it is not the generator's output: {checked[check]}")
     return problems
 
 
@@ -951,17 +990,20 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
             by_phase[str(step["phase"])] = by_phase.get(str(step["phase"]), 0.0) + float(outcome["cost_usd"] or 0)
             cycle = reload()
             findings = [str(f) for f in checkmod.run(project, [cycle], quick=True) if f.level == "error"]
-            problems = audit(project, heads)
+            generated: list[str] = []
+            problems = audit(project, heads, generated)
             record = {"n": len(steps) + 1, **{k: step[k] for k in ("command", "args", "phase", "why")},
                       "prompt": label,
                       **outcome, "changed": fingerprint(project, cycle) != before_print,
                       "closed": [i.id for i in cycle.items if i.status == "done" and i.id not in done_before],
                       "opened": [f.id for f in cycle.fixes if f.id not in fixes_before],
-                      "check_errors": findings, "audit": problems}
+                      "check_errors": findings, "audit": problems, "generated": generated}
             steps.append(record)
             _log(project, cycle, run_id, "step", **record)
             for d in outcome["denied"]:
                 say(f"    denied — {d}")
+            for g in generated:
+                say(f"    note — {g}")
             say(f"    {outcome['seconds']}s" + (f", ${outcome['cost_usd']:.2f}" if outcome["cost_usd"] else "")
                 + ("" if record["changed"] else ", nothing changed"))
             if outcome["timed_out"]:

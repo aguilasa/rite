@@ -465,6 +465,33 @@ class RunTest(unittest.TestCase):
         self.assertEqual(res["stop"]["reason"], "audit")
         self.assertIn("vendor/lib.py is read-only", res["stop"]["detail"])
 
+    def test_a_generated_path_in_a_commit_is_judged_by_its_check(self):
+        self.given(generated=["execute-phase"])  # the fixture's check runs tools/gen.py: absent, so it fails
+        res = self.run_cycle(code=1)
+        self.assertEqual(res["stop"]["reason"], "audit")
+        self.assertIn("src/gen/out.py is generated", res["stop"]["detail"])
+        self.assertIn("not the generator's output", res["stop"]["detail"])
+
+    def test_a_generated_path_whose_check_passes_does_not_stop_the_run(self):
+        (self.root / "tools").mkdir()
+        (self.root / "tools/gen.py").write_text("")
+        self.fx.git("add", "tools/gen.py")
+        self.fx.git("commit", "-q", "-m", "chore: generator")
+        self.given(generated=["execute-phase"])
+        res = self.run_cycle()
+        self.assertEqual(res["stop"]["reason"], "gate")
+        self.assertEqual((res["steps"][0]["audit"], res["steps"][0]["generated"]), ([], []))
+
+    def test_a_generated_path_with_no_check_is_noted_and_the_run_goes_on(self):
+        toml = self.root / "rite.toml"
+        toml.write_text(toml.read_text().replace('check = "python tools/gen.py --check"\n', ""))
+        self.fx.git("commit", "-q", "-am", "chore: no check")
+        self.given(generated=["execute-phase"])
+        res = self.run_cycle()
+        self.assertEqual(res["stop"]["reason"], "gate")
+        [note] = res["steps"][0]["generated"]
+        self.assertIn("src/gen/out.py is generated (src/gen/**)", note)
+
     def test_limits_on_steps_and_on_cost(self):
         self.given()
         res = self.run_cycle("--max-steps", "1", code=1)

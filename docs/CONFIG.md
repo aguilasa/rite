@@ -173,7 +173,7 @@ relative to the repository holding it: the root, or one of `[repos]`. When the e
 | --- | --- | --- |
 | `read_only` | `[]` | Globs that must never be written (`**` any depth, `*` one segment). Work that needs one changed is marked `blocked` until a commit changes it (a fix's `unblocked_by` checks the path). |
 | `read_only_reason` | `""` | Shown when a write is blocked. |
-| `[[guards.generated]]` | — | Tables with `paths` (globs), `generator` (what to edit instead) and optional `check` (command proving output matches the generator). Only these guard: a profile's Generated artifacts line no entry covers is a `check` warning. |
+| `[[guards.generated]]` | — | Tables with `paths` (globs), `generator` (what to edit instead) and optional `check` (command proving output matches the generator). `rite run` runs `check` when a step's commit changed such a path and stops if it fails; without `check` the change is only noted. Only these guard: a profile's Generated artifacts line no entry covers is a `check` warning. |
 
 ```toml
 [guards]
