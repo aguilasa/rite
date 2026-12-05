@@ -6,6 +6,15 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ### Added
 
+- **The board shows a run while it runs**: the journal of `rite run` gets a `step-start` before each
+  session and its `start` carries the limits in force, so a cycle's page shows the step under way and
+  for how long, spending against the budget, steps against `max_steps` and the step's time against
+  its timeout — where it showed `0 step(s)` for the hour a first step can take. Each finished step
+  opens to the items it closed, the fixes it opened, turns, tokens, denials, audit findings and what
+  the driver did after it; a stopped run says what lets it go on (`next:`, also in the terminal),
+  lists the tasks worth a look and the findings dropped, and earlier runs are kept below. The list of
+  cycles marks the ones being driven and the ones with decisions waiting. Design in
+  [docs/BOARD_RUN.md](docs/BOARD_RUN.md).
 - **`rite status --json` says its suggestion without prose**: besides `command` and `reason`, the
   `suggestion` carries `id` (the item the command acts on, or null), `phase` (that item's; a fix's
   is its root task's) and `args` (what the `/rite:` command takes: the cycle, or the blocked task to
@@ -80,6 +89,10 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ### Fixed
 
+- **`rite serve --restart` no longer stops the shell that started it**: a board started before boards
+  announced themselves is found by its process, and any command line containing `bin/rite.py serve`
+  counted — the shell running `nohup … rite.py serve --restart &` included. Only a process whose
+  program is the launcher, or the interpreter running it, is a board.
 - **A result noted after a Verification command is not run as part of it**: `$ make check   ->  5
   passed` used to reach the shell with its `->`, which redirected the output into a file named after
   the note and gave a red verdict to a repair that worked. What follows two spaces and an arrow (`->`,

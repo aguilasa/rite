@@ -19,6 +19,8 @@
   .markdown pre { padding: .75rem; background: var(--bs-tertiary-bg); border-radius: .375rem; }
   .markdown table { margin-bottom: 1rem; }
   .markdown table td, .markdown table th { border: 1px solid var(--bs-border-color); padding: .25rem .5rem; }
+  .pointer { cursor: pointer; }
+  .step-result { white-space: pre-wrap; max-height: 20rem; overflow: auto; }
   .markdown blockquote { padding-left: 1rem; border-left: .25rem solid var(--bs-border-color); color: var(--bs-secondary-color); }
 </style>
 </head>
@@ -57,6 +59,9 @@
               <small v-if="c.error" class="d-block text-danger">{{ c.error }}</small>
             </span>
             <span v-if="c.tasks">
+              <span v-if="c.run && c.run.running" class="badge text-bg-info me-1" :title="c.run.current ? c.run.current.prompt : ''"><span class="spinner-border spinner-border-sm" style="width: .6rem; height: .6rem"></span> running{{ c.run.current ? ': step ' + c.run.current.n + ' ' + c.run.current.command : '' }} · ${{ money(c.run.cost_usd) }}</span>
+              <span v-else-if="c.run && c.run.stop && c.run.stop.reason !== 'done'" class="badge me-1" :class="stopClass(c.run.stop.reason)">run stopped: {{ c.run.stop.reason }}</span>
+              <span v-if="c.decisions" class="badge text-bg-warning me-1">{{ c.decisions }} decision(s)</span>
               <span class="badge text-bg-success me-1">{{ c.tasks.done }}/{{ c.tasks.total }} done</span>
               <span v-if="c.tasks['in-progress']" class="badge text-bg-primary me-1">{{ c.tasks['in-progress'] }} in progress</span>
               <span v-if="c.tasks.blocked" class="badge text-bg-danger me-1">{{ c.tasks.blocked }} blocked</span>
@@ -74,16 +79,119 @@
         <span v-if="cycle.archived" class="badge text-bg-secondary align-middle">closed</span>
       </h1>
       <p class="text-secondary"><small>{{ cycle.folder }}</small></p>
-      <div v-if="cycle.run" class="alert py-2" :class="cycle.run.running ? 'alert-info' : 'alert-light border'">
-        <strong>rite run</strong>
-        <span v-if="cycle.run.running" class="badge text-bg-info">running</span>
-        <span v-else-if="cycle.run.stop" class="badge text-bg-secondary">stopped: {{ cycle.run.stop.reason }}</span>
-        <span v-else class="badge text-bg-warning">interrupted</span>
-        <small class="text-secondary"> {{ cycle.run.steps.length }} step(s), ${{ cycle.run.cost_usd.toFixed(2) }} this run, ${{ cycle.run.total_cost_usd.toFixed(2) }} in all</small>
-        <div v-if="cycle.run.stop"><small>{{ cycle.run.stop.detail }}</small></div>
-        <ol class="mb-0 small">
-          <li v-for="s in cycle.run.steps" :key="s.n"><code>{{ s.prompt }}</code> — {{ s.seconds }}s<span v-if="s.cost_usd">, ${{ s.cost_usd.toFixed(2) }}</span><em v-if="!s.changed"> (nothing changed)</em></li>
-        </ol>
+      <div v-if="cycle.run" class="card mb-3 run-panel" :class="cycle.run.running ? 'border-info' : ''">
+        <div class="card-header d-flex flex-wrap align-items-center gap-2 py-2">
+          <strong>rite run</strong>
+          <span v-if="cycle.run.running" class="badge text-bg-info">running</span>
+          <span v-else-if="cycle.run.stop" class="badge" :class="stopClass(cycle.run.stop.reason)">stopped: {{ cycle.run.stop.reason }}</span>
+          <span v-else class="badge text-bg-warning">interrupted</span>
+          <small class="text-secondary">
+            started {{ clock(cycle.run.started_at) }}<span v-if="cycle.run.running"> · {{ dur(since(cycle.run.started_at)) }}</span>
+            <span v-if="cycle.run.phase"> · phase {{ cycle.run.phase }} only</span>
+            <span v-if="cycle.run.gate"> · gate: {{ cycle.run.gate }}</span>
+            <span v-if="cycle.run.running && cycle.run.pid"> · pid {{ cycle.run.pid }}</span>
+          </small>
+          <small v-if="cycle.run.worktree" class="text-secondary ms-auto">
+            on <code>{{ cycle.run.worktree.branch }}</code><span v-if="cycle.run.worktree.ahead != null"> · {{ cycle.run.worktree.ahead }} commit(s) not landed</span>
+          </small>
+        </div>
+        <div class="card-body py-2">
+          <div class="row g-3 small mb-2">
+            <div class="col-md-4">
+              <div class="d-flex justify-content-between"><span>Spent</span>
+                <span>${{ money(cycle.run.cost_usd) }}<span v-if="budget"> of ${{ money(budget) }}</span><span class="text-secondary"> · ${{ money(cycle.run.total_cost_usd) }} in all runs</span></span></div>
+              <div v-if="budget" class="progress" style="height: 6px"><div class="progress-bar" :class="barClass(cycle.run.cost_usd / budget)" :style="{ width: pct(cycle.run.cost_usd / budget) }"></div></div>
+            </div>
+            <div class="col-md-4" v-if="cycle.run.limits.max_steps">
+              <div class="d-flex justify-content-between"><span>Steps</span><span>{{ cycle.run.steps.length }}<span v-if="cycle.run.current"> + 1 running</span> of {{ cycle.run.limits.max_steps }}</span></div>
+              <div class="progress" style="height: 6px"><div class="progress-bar" :class="barClass(cycle.run.steps.length / cycle.run.limits.max_steps)" :style="{ width: pct(cycle.run.steps.length / cycle.run.limits.max_steps) }"></div></div>
+            </div>
+            <div class="col-md-4" v-if="cycle.run.current && cycle.run.running && cycle.run.limits.step_timeout_s">
+              <div class="d-flex justify-content-between"><span>This step</span><span>{{ dur(since(cycle.run.current.at)) }} of {{ dur(cycle.run.limits.step_timeout_s) }}</span></div>
+              <div class="progress" style="height: 6px"><div class="progress-bar" :class="barClass(since(cycle.run.current.at) / cycle.run.limits.step_timeout_s)" :style="{ width: pct(since(cycle.run.current.at) / cycle.run.limits.step_timeout_s) }"></div></div>
+            </div>
+          </div>
+
+          <div v-if="cycle.run.current" class="alert py-2 mb-2" :class="cycle.run.running ? 'alert-info' : 'alert-warning'">
+            <span v-if="cycle.run.running" class="spinner-border spinner-border-sm me-1" role="status"></span>
+            <strong>{{ cycle.run.running ? 'Running' : 'Interrupted during' }} step {{ cycle.run.current.n }}:</strong>
+            <code>{{ cycle.run.current.prompt }}</code>
+            <span v-if="cycle.run.current.model" class="badge text-bg-light">{{ cycle.run.current.model }}</span>
+            <div class="small">{{ cycle.run.current.why }} — since {{ clock(cycle.run.current.at) }}<span v-if="cycle.run.running"> ({{ dur(since(cycle.run.current.at)) }})</span></div>
+            <div v-if="working.length" class="small">in progress now:
+              <a v-for="i in working" :key="i.id" :href="itemHref(i.id)" class="me-2">{{ i.id }}</a></div>
+          </div>
+
+          <div v-if="cycle.run.stop" class="mb-2">
+            <div>{{ cycle.run.stop.detail }}</div>
+            <div v-if="cycle.run.advice" class="small"><strong>next:</strong> {{ cycle.run.advice }}</div>
+            <div v-if="cycle.run.worktree && cycle.run.worktree.land && cycle.run.worktree.ahead" class="small"><strong>to take the work:</strong> <code>{{ cycle.run.worktree.land }}</code></div>
+          </div>
+
+          <div v-if="cycle.run.look_at && cycle.run.look_at.length" class="small mb-2">
+            <strong>Worth a look</strong>
+            <ul class="mb-0">
+              <li v-for="l in cycle.run.look_at" :key="l.id"><a :href="itemHref(l.id)">{{ l.id }}</a> <span class="badge text-bg-warning">risk {{ l.score }}</span> {{ l.why }}
+                <span v-if="l.criteria.length" class="text-secondary"> — criteria that measure nothing: {{ l.criteria.join('; ') }}</span></li>
+            </ul>
+          </div>
+          <div v-if="cycle.run.dropped && cycle.run.dropped.length" class="small mb-2">
+            <strong>Findings a step dropped</strong>
+            <ul class="mb-0"><li v-for="(d, i) in cycle.run.dropped" :key="i"><a v-if="d.item" :href="itemHref(d.item)">{{ d.item }}</a> {{ d.text }}</li></ul>
+          </div>
+
+          <table v-if="cycle.run.steps.length" class="table table-sm small mb-2 align-middle">
+            <thead><tr><th>#</th><th>Step</th><th>Ended</th><th class="text-end">Time</th><th class="text-end">Cost</th><th class="text-end">Turns</th><th>Result</th></tr></thead>
+            <tbody>
+              <template v-for="s in cycle.run.steps" :key="s.n">
+                <tr class="pointer" @click="toggleStep(s.n)">
+                  <td>{{ s.n }}</td>
+                  <td><code>{{ s.prompt }}</code></td>
+                  <td>{{ clock(s.at) }}</td>
+                  <td class="text-end">{{ dur(s.seconds) }}</td>
+                  <td class="text-end">{{ s.cost_usd != null ? '$' + money(s.cost_usd) : '—' }}</td>
+                  <td class="text-end">{{ s.turns ?? '—' }}</td>
+                  <td>
+                    <span v-if="s.closed && s.closed.length" class="badge text-bg-success me-1">{{ s.closed.length }} closed</span>
+                    <span v-if="s.opened && s.opened.length" class="badge text-bg-warning me-1">{{ s.opened.length }} fix(es) opened</span>
+                    <span v-if="!s.changed" class="badge text-bg-secondary me-1">nothing changed</span>
+                    <span v-if="s.denied && s.denied.length" class="badge text-bg-danger me-1">{{ s.denied.length }} denied</span>
+                    <span v-if="s.timed_out" class="badge text-bg-danger me-1">timed out</span>
+                    <span v-else-if="s.is_error" class="badge text-bg-danger me-1">failed</span>
+                    <span v-if="(s.audit && s.audit.length) || (s.check_errors && s.check_errors.length)" class="badge text-bg-danger me-1">left a problem</span>
+                    <span v-if="s.events.length" class="badge text-bg-light me-1">{{ s.events.length }} event(s)</span>
+                    <span class="text-secondary">{{ openSteps.has(s.n) ? '▾' : '▸' }}</span>
+                  </td>
+                </tr>
+                <tr v-if="openSteps.has(s.n)">
+                  <td></td>
+                  <td colspan="6">
+                    <div class="text-secondary">{{ s.why }}</div>
+                    <div v-if="s.closed && s.closed.length">closed: <a v-for="id in s.closed" :key="id" :href="itemHref(id)" class="me-2">{{ id }}</a></div>
+                    <div v-if="s.opened && s.opened.length">opened: <a v-for="id in s.opened" :key="id" :href="itemHref(id)" class="me-2">{{ id }}</a></div>
+                    <div v-if="s.usage">tokens: {{ s.usage.input.toLocaleString() }} in ({{ s.usage.cached.toLocaleString() }} cached), {{ s.usage.output.toLocaleString() }} out</div>
+                    <div v-for="d in s.denied || []" :key="d" class="text-danger">denied — {{ d }}</div>
+                    <div v-for="d in s.audit || []" :key="d" class="text-danger">audit — {{ d }}</div>
+                    <div v-for="d in s.check_errors || []" :key="d" class="text-danger">check — {{ d }}</div>
+                    <div v-for="(e, i) in s.events" :key="i">{{ clock(e.at) }} · {{ e.text }}</div>
+                    <details v-if="s.result" class="mt-1"><summary>end of the step's report</summary><pre class="mb-0 small step-result">{{ s.result }}</pre></details>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+
+          <details v-if="cycle.run.events.length" class="small mb-1">
+            <summary>What the driver did between steps ({{ cycle.run.events.length }})</summary>
+            <ul class="mb-0"><li v-for="(e, i) in cycle.run.events" :key="i">{{ clock(e.at) }}<span v-if="e.step"> · after step {{ e.step }}</span> · {{ e.text }}</li></ul>
+          </details>
+          <details v-if="cycle.run.previous.length" class="small">
+            <summary>Earlier runs ({{ cycle.run.previous.length }})</summary>
+            <table class="table table-sm mb-0">
+              <tbody><tr v-for="r in cycle.run.previous" :key="r.id"><td>{{ clock(r.started_at, true) }}</td><td>{{ r.steps }} step(s)</td><td>{{ dur(r.seconds) }}</td><td>${{ money(r.cost_usd) }}</td><td><span class="badge" :class="stopClass(r.stop)">{{ r.stop }}</span> {{ r.detail }}</td></tr></tbody>
+            </table>
+          </details>
+        </div>
       </div>
       <div v-if="cycle.decisions && cycle.decisions.length" class="alert alert-warning py-2">
         <strong>{{ cycle.decisions.length }} decision(s) wait for you</strong> <small>— answer with <code>/rite:decide</code></small>
@@ -336,10 +444,17 @@
       }
       const sort = { tasks: { key: 'phase', dir: 'asc' }, fixes: { key: 'origin', dir: 'asc' } };
       return { route, conn: 'connecting', error: '', cycles: null, cycle: null, item: null,
-               flashing: new Set(), filters, showFilters, sort, FIELDS, HAS_LABEL };
+               flashing: new Set(), filters, showFilters, sort, FIELDS, HAS_LABEL,
+               now: Date.now(), skew: 0, openSteps: new Set() };
     },
     computed: {
       current() { return this.filters[this.route.tab]; },
+      budget() { return Number((this.cycle.run.limits || {}).budget_usd) || 0; },
+      // the items a running step has in hand
+      working() {
+        if (!this.cycle.run || !this.cycle.run.running) return [];
+        return [...this.cycle.tasks, ...this.cycle.fixes].filter(i => i.status === 'in-progress');
+      },
       rows() {
         const tab = this.route.tab;
         return this.cycle ? sortRows(this.filtered(tab), this.sort[tab], tab, this.cycle.phases) : [];
@@ -368,6 +483,34 @@
         return Array.isArray(v) ? v.join(', ') : String(v);
       },
       statusClass(s) { return STATUS[s] || 'text-bg-light'; },
+      stopClass(reason) {
+        if (['done', 'gate', 'phase-done'].includes(reason)) return 'text-bg-success';
+        if (reason === 'decisions') return 'text-bg-warning';
+        if (['max-steps', 'budget', 'dry-run'].includes(reason)) return 'text-bg-secondary';
+        return 'text-bg-danger';
+      },
+      money(v) { return Number(v || 0).toFixed(2); },
+      pct(ratio) { return Math.max(0, Math.min(100, ratio * 100)).toFixed(1) + '%'; },
+      barClass(ratio) { return ratio >= 1 ? 'bg-danger' : ratio >= 0.8 ? 'bg-warning' : ''; },
+      // seconds since an ISO time, by the server's clock (the page may be on another machine)
+      since(iso) { return iso ? Math.max(0, (this.now + this.skew - Date.parse(iso)) / 1000) : 0; },
+      dur(seconds) {
+        const s = Math.round(Number(seconds) || 0);
+        if (s < 60) return s + 's';
+        const m = Math.floor(s / 60);
+        return m < 60 ? m + 'm ' + String(s % 60).padStart(2, '0') + 's' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+      },
+      clock(iso, withDate) {
+        if (!iso) return '—';
+        const d = new Date(iso);
+        const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        return withDate || d.toDateString() !== new Date(this.now).toDateString() ? d.toLocaleDateString() + ' ' + time : time;
+      },
+      toggleStep(n) {
+        const open = new Set(this.openSteps);
+        if (open.has(n)) open.delete(n); else open.add(n);
+        this.openSteps = open;
+      },
       severityClass(s) { return SEVERITY[s] || 'text-bg-light'; },
       reviewClass(s) { return REVIEW[s] || 'text-bg-light'; },
       // withFilters: the link keeps that tab's filters (the tabs of the open cycle, the address bar)
@@ -418,6 +561,7 @@
             const data = await this.fetchJson('/api/cycle?folder=' + encodeURIComponent(r.folder));
             if (!data) return;
             this.flash(this.cycle && this.cycle.folder === data.folder ? this.cycle : null, data);
+            if (data.run && data.run.now) this.skew = Date.parse(data.run.now) - Date.now();
             this.cycle = data; this.error = '';
             document.title = data.name + ' — Rite board';
           } else {
@@ -477,6 +621,7 @@
       this.writeHash();
       this.load();
       this.listen();
+      setInterval(() => { this.now = Date.now(); }, 1000);
     },
   }).mount('#app');
 })();

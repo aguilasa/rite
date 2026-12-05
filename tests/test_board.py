@@ -171,6 +171,71 @@ class BoardTest(unittest.TestCase):
         got = [lines.get(timeout=5) for _ in range(3)]
         self.assertEqual(got[1:], ["event: change", 'data: {"folders": ["docs/rite/cycles/beta"], "cycles": false}'])
 
+    # --- a run, as the journal tells it ---------------------------------------------------
+    def journal(self, *events):
+        from rite_lib import run as runmod
+        project = self.board.project()
+        cycle = project.load_cycle(self.root / "docs/rite/cycles/alpha")
+        for event, data in events:
+            runmod._log(project, cycle, data.pop("run", "r1"), event, **data)
+        return project, cycle
+
+    def run_of(self):
+        return self.get("/api/cycle?folder=docs%2Frite%2Fcycles%2Falpha")["run"]
+
+    def test_a_cycle_never_driven_has_no_run(self):
+        self.assertIsNone(self.run_of())
+
+    def test_a_step_under_way_shows_before_it_ends(self):
+        from rite_lib import run as runmod
+        project, cycle = self.journal(
+            ("start", {"phase": "1", "gate": "human", "pid": os.getpid(),
+                       "limits": {"max_steps": 40, "budget_usd": 15, "step_timeout_s": 2700}}),
+            ("step-start", {"n": 1, "command": "execute-phase", "args": ["alpha", "1"], "phase": "1",
+                            "why": "2 task(s) of phase 1 can run", "prompt": "/rite:execute-phase alpha 1",
+                            "model": "sonnet"}))
+        lock = runmod.run_dir(project) / "run-alpha.lock"
+        lock.write_text(str(os.getpid()), encoding="ascii")
+        self.addCleanup(lambda: lock.unlink(missing_ok=True))
+        run = self.run_of()
+        self.assertTrue(run["running"])
+        self.assertEqual((run["current"]["n"], run["current"]["prompt"], run["current"]["model"]),
+                         (1, "/rite:execute-phase alpha 1", "sonnet"))
+        self.assertEqual((run["steps"], run["limits"]["budget_usd"], run["phase"]), ([], 15, "1"))
+        listed = self.get("/api/cycles")["open"][0]["run"]
+        self.assertEqual((listed["running"], listed["current"]["command"], listed["steps"]), (True, "execute-phase", 0))
+        lock.write_text("999999999", encoding="ascii")  # the driver died: its lock is not a run
+        run = self.run_of()
+        self.assertEqual((run["running"], run["stop"], run["current"]["n"]), (False, None, 1))
+
+    def test_a_stopped_run_says_what_each_step_did_and_what_is_next(self):
+        self.journal(
+            ("start", {"run": "r0"}), ("step", {"run": "r0", "n": 1, "prompt": "/rite:execute alpha", "seconds": 30,
+                                                "cost_usd": 0.5, "changed": True}),
+            ("stop", {"run": "r0", "reason": "max-steps", "detail": "one was enough"}),
+            ("start", {"limits": {"max_steps": 40}}),
+            ("step-start", {"n": 1, "command": "fix-all", "prompt": "/rite:fix-all alpha"}),
+            ("step", {"n": 1, "command": "fix-all", "prompt": "/rite:fix-all alpha", "why": "1 fix open", "seconds": 61.5,
+                      "cost_usd": 0.4, "turns": 12, "changed": True, "closed": ["FIX-ALP-001"], "opened": [],
+                      "denied": [], "audit": [], "check_errors": [], "result": "x" * 3000,
+                      "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "output_tokens": 7}}),
+            ("verify", {"step": 1, "ran": [{"id": "FIX-ALP-001", "verdict": "green"}], "opened": []}),
+            ("decision", {"id": "DEC-ALP-001", "item": "FIX-ALP-002", "kind": "rounds"}),
+            ("stop", {"reason": "decisions", "detail": "1 decision waits"}))
+        run = self.run_of()
+        self.assertEqual((run["running"], run["current"], run["stop"]["reason"]), (False, None, "decisions"))
+        self.assertIn("/rite:decide", run["advice"])
+        step = run["steps"][0]
+        self.assertEqual((step["closed"], step["turns"], step["usage"], len(step["result"])),
+                         (["FIX-ALP-001"], 12, {"input": 100, "cached": 90, "output": 7}, 1500))
+        self.assertEqual([e["text"] for e in step["events"]],
+                         ["verified closed fixes: FIX-ALP-001 green", "asked DEC-ALP-001 (rounds) about FIX-ALP-002"])
+        self.assertEqual([e["step"] for e in run["events"]], [1, 1])
+        self.assertEqual((run["cost_usd"], run["total_cost_usd"]), (0.4, 0.9))
+        self.assertEqual([(p["id"], p["steps"], p["stop"], p["cost_usd"]) for p in run["previous"]],
+                         [("r0", 1, "max-steps", 0.5)])
+        self.assertEqual(run["dropped"], [])
+
     def test_every_view_mounts_in_a_browser(self):
         """The page itself, in a real browser: needs Chrome and the CDN, so it runs only when asked."""
         chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")

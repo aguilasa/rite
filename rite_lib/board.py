@@ -9,8 +9,10 @@ inotify: stdlib only, the same on every system, and a few dozen stats a second c
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
+import os
 import queue
 import socket
 import sys
@@ -20,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, phase, render_md
+from . import config, ops, phase, render_md
 from .config import OPEN_FIX_STATUSES
 from .model import Cycle, Project, RiteError, display
 
@@ -31,6 +33,44 @@ _PORT_TAKEN = {errno.EADDRINUSE, errno.EACCES, 10048, 10013}
 
 TASK_COLUMNS = ("id", "title", "phase", "type", "depends_on", "status", "done_on", "reviewed_on", "review")
 FIX_COLUMNS = ("id", "title", "origin", "severity", "status", "done_on")
+
+
+def _tokens(usage) -> dict | None:
+    """What a step read and wrote, from the usage `claude -p` reports."""
+    if not isinstance(usage, dict):
+        return None
+    num = lambda k: int(usage.get(k) or 0)  # noqa: E731
+    return {"input": num("input_tokens") + num("cache_creation_input_tokens") + num("cache_read_input_tokens"),
+            "cached": num("cache_read_input_tokens"), "output": num("output_tokens")}
+
+
+def _event_text(e: dict) -> str:
+    """One line for what the driver did between steps."""
+    kind = e.get("event")
+    if kind == "decision":
+        return f"asked {e.get('id')} ({e.get('kind')}) about {e.get('item')}"
+    if kind == "verify":
+        ran = ", ".join(f"{r.get('id')} {r.get('verdict')}" for r in e.get("ran") or []) or "nothing to run"
+        opened = "".join(f"; {o.get('red')} red again: opened {o.get('id')}" for o in e.get("opened") or [])
+        return f"verified closed fixes: {ran}{opened}"
+    if kind == "control":
+        return f"{e.get('id')}: {len(e.get('weak') or [])} criterion(s) passed before the work too"
+    if kind == "note":
+        return f"{e.get('kind') or 'note'}: {e.get('text')}"
+    if kind == "second-review":
+        return f"second review of {e.get('item')}"
+    if kind == "stash":
+        return f"files left by {e.get('whose')} in {e.get('repo')}: stashed"
+    return str(kind)
+
+
+def _run_summary(entries: list[dict]) -> dict:
+    steps = [e for e in entries if e.get("event") == "step"]
+    stop = next((e for e in reversed(entries) if e.get("event") == "stop"), None)
+    return {"id": entries[0].get("run"), "started_at": entries[0].get("at"), "steps": len(steps),
+            "seconds": round(sum(float(e.get("seconds") or 0) for e in steps)),
+            "cost_usd": round(sum(float(e.get("cost_usd") or 0) for e in steps), 2),
+            "stop": stop.get("reason") if stop else "interrupted", "detail": stop.get("detail") if stop else ""}
 
 
 class Board:
@@ -68,6 +108,9 @@ class Board:
                     counts[t.status] = counts.get(t.status, 0) + 1
                 entry |= {"name": cycle.name, "prefix": cycle.prefix, "seq": cycle.seq, "tasks": counts | {"total": len(cycle.tasks)},
                           "open_fixes": sum(1 for f in cycle.fixes if f.status in OPEN_FIX_STATUSES)}
+                if not archived:
+                    entry["run"] = self.run(project, cycle, brief=True)
+                    entry["decisions"] = len(self.decisions(cycle))
             out["closed" if archived else "open"].append(entry)
         return out
 
@@ -103,27 +146,73 @@ class Board:
             return []
 
     @staticmethod
-    def run(project: Project, cycle: Cycle) -> dict | None:
-        """The last `rite run` of the cycle, from its journal: its steps, whether it still runs, why it
-        stopped. None when the cycle was never driven."""
-        from . import run as runmod
+    def run(project: Project, cycle: Cycle, brief: bool = False) -> dict | None:
+        """The last `rite run` of the cycle, from its journal: what runs now, each step with what
+        happened around it, the limits in force, why it stopped and what lets it go on, and the runs
+        before it. None when the cycle was never driven. ``brief``: only what a list of cycles shows."""
+        from . import run as runmod, state
         try:
             entries = runmod.read_journal(project, cycle)
             lock = runmod.run_dir(project) / f"run-{cycle.name}.lock"
         except Exception:  # noqa: BLE001 — the board shows the cycle whatever the journal is
             return None
-        starts = [i for i, e in enumerate(entries) if e.get("event") == "start"]
-        if not starts:
+        runs: list[list[dict]] = []
+        for e in entries:
+            if e.get("event") == "start":
+                runs.append([])
+            if runs:
+                runs[-1].append(e)
+        if not runs:
             return None
-        last = entries[starts[-1]:]
-        steps = [{"n": e.get("n"), "prompt": e.get("prompt"), "seconds": e.get("seconds"),
-                  "cost_usd": e.get("cost_usd"), "changed": e.get("changed"), "at": e.get("at")}
-                 for e in last if e.get("event") == "step"]
+        last = runs[-1]
+        start = last[0]
         stop = next((e for e in reversed(last) if e.get("event") == "stop"), None)
-        return {"id": last[0].get("run"), "started_at": last[0].get("at"), "running": stop is None and lock.exists(),
-                "steps": steps, "cost_usd": round(sum(float(s["cost_usd"] or 0) for s in steps), 2),
-                "stop": {"reason": stop.get("reason"), "detail": stop.get("detail"), "at": stop.get("at")} if stop else None,
-                "total_cost_usd": round(sum(float(e.get("cost_usd") or 0) for e in entries if e.get("event") == "step"), 2)}
+        owner = state._owner(lock) if lock.exists() else None
+        running = stop is None and owner is not None and (os.name != "posix" or state._alive(owner))
+        steps, events, current = [], [], None
+        for e in last[1:]:
+            kind = e.get("event")
+            if kind == "step-start":
+                current = {k: e.get(k) for k in ("n", "command", "args", "phase", "why", "prompt", "model", "at")}
+            elif kind == "step":
+                current = None
+                steps.append({k: e.get(k) for k in (
+                    "n", "command", "phase", "why", "prompt", "seconds", "cost_usd", "turns", "changed", "at",
+                    "closed", "opened", "denied", "audit", "check_errors", "timed_out", "is_error", "exit_code")}
+                    | {"usage": _tokens(e.get("usage")), "result": str(e.get("result") or "")[-1500:], "events": []})
+            elif kind != "stop":
+                event = {"at": e.get("at"), "event": kind, "text": _event_text(e), "item": e.get("item") or e.get("id")}
+                events.append(event | {"step": steps[-1]["n"] if steps else None})
+                if steps:
+                    steps[-1]["events"].append(event)
+        cost = round(sum(float(s["cost_usd"] or 0) for s in steps), 2)
+        out = {"id": start.get("run"), "started_at": start.get("at"), "running": running,
+               "current": current if stop is None else None,  # not running and no stop: it died in this step
+               "phase": start.get("phase"), "cost_usd": cost, "steps": steps if not brief else len(steps),
+               "stop": {"reason": stop.get("reason"), "detail": stop.get("detail"), "at": stop.get("at")} if stop else None,
+               "total_cost_usd": round(sum(float(e.get("cost_usd") or 0) for e in entries if e.get("event") == "step"), 2)}
+        if brief:
+            return out
+        out |= {"limits": start.get("limits") or {}, "gate": start.get("gate"), "pid": start.get("pid"),
+                "worktree": start.get("worktree"), "events": events, "now": ops.now(),
+                "advice": runmod.advice(stop, cycle.name) if stop else "",
+                "previous": [_run_summary(r) for r in reversed(runs[:-1])][:20]}
+        if start.get("worktree"):
+            with contextlib.suppress(Exception):  # the checkout may be gone: the panel still shows the rest
+                info = runmod.worktree_info(project, cycle)
+                if info:
+                    out["worktree"] = {**start["worktree"], "ahead": info.get("ahead"), "land": info.get("land")}
+        if not running:  # what a finished run asks the user to read; measured, so not while files move
+            with contextlib.suppress(Exception):
+                from . import risk
+                weak = runmod.weak_criteria(project, cycle)
+                out["look_at"] = [{"id": r["id"], "score": r["score"], "why": "; ".join(r["reasons"]),
+                                   "criteria": weak.get(r["id"], [])}
+                                  for r in risk.cycle_risk(project, cycle, weak)["tasks"]
+                                  if r["score"] >= risk.LOOK or r["id"] in weak]
+            out["dropped"] = [{"item": n.get("item"), "text": n.get("text"), "at": n.get("at")}
+                              for n in runmod.notes(project, cycle, "dropped")]
+        return out
 
     def item(self, folder: str, item_id: str) -> dict:
         project, cycle = self.find(folder)

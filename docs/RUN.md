@@ -195,8 +195,13 @@ After every step the driver checks, without a model: nothing uncommitted is left
 of the project, no history was rewritten, and no commit of the step touched a path of
 `[guards]` — a path written from the shell, which the edit hook cannot see, is caught here.
 
-The board (`/rite:board`) shows the last run of a cycle — running, or why it stopped, each step with
-its time and cost — and the decisions that wait, as they happen.
+The board (`/rite:board`) shows the last run of a cycle as it happens: the step that runs now and
+for how long (the journal gets a `step-start` before each session), what was spent against the
+budget, the steps against `max_steps`, the step's time against `step_timeout_s`; each finished step
+with the items it closed, the fixes it opened, its turns and tokens, what it was denied, what the
+audit found and what the driver did after it (verifications, weak criteria, dropped findings,
+stashes); why the run stopped with one line on what lets it go on; the tasks worth a look; the
+runs before it; and the decisions that wait. The list of cycles marks the ones being driven.
 
 ## Unattended, on a schedule
 

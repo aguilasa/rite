@@ -80,6 +80,19 @@ def _ask(url: str) -> dict | None:
         return None
 
 
+def _is_serve(args: str) -> bool:
+    """Whether a command line is `rite serve` itself: the launcher is the program or what its
+    interpreter runs (`python3 …/bin/rite.py serve`). A shell whose `-c` text merely contains those
+    words — the one that started the board, or one that greps for it — is not a board."""
+    tokens = args.split()
+    for i, token in enumerate(tokens[:3]):
+        if token.startswith("-c"):
+            return False
+        if re.fullmatch(r"\S*bin/rite(?:\.py)?", token):
+            return tokens[i + 1:i + 2] == ["serve"]
+    return False
+
+
 # --- boards found by their process (POSIX): those started before boards announced themselves -----
 def parse_ps(text: str) -> list[dict]:
     """`ps -eo pid=,args=` lines that run `rite serve`: pid, args, the version in the launcher's path
@@ -87,7 +100,7 @@ def parse_ps(text: str) -> list[dict]:
     found = []
     for line in text.splitlines():
         parts = line.strip().split(None, 1)
-        if len(parts) != 2 or not parts[0].isdigit() or not _SERVE.search(parts[1]):
+        if len(parts) != 2 or not parts[0].isdigit() or not _is_serve(parts[1]):
             continue
         args = parts[1]
         version = _VERSION_IN_PATH.search(args)
@@ -171,7 +184,7 @@ def stop(board: dict, *, wait: float = 5.0) -> None:
                             "(its terminal or background task), then run this again")
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
         return
-    if board.get("source") == "process" and not _SERVE.search(_args(pid)):
+    if board.get("source") == "process" and not _is_serve(_args(pid)):
         raise RiteError(f"pid {pid} no longer runs `rite serve`: not stopped")
     try:
         os.kill(pid, signal.SIGTERM)

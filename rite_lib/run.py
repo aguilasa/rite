@@ -403,16 +403,26 @@ def allow_list(project: Project, cycle: Cycle | None = None) -> list[str]:
     return list(dict.fromkeys(rules))
 
 
-def command_line(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None) -> list[str]:
-    kind = {"execute": "execute", "execute-phase": "execute", "execute-batch": "execute",
+def _step_kind(step: dict) -> str:
+    return {"execute": "execute", "execute-phase": "execute", "execute-batch": "execute",
             "review-all": "review", "review": "review", "review-phase": "review"}.get(step["command"], "fix")
-    cmd = [str(cfg["claude"]), "-p", step.get("full_prompt") or step["prompt"], "--output-format", "json",
-           "--append-system-prompt", RULES.read_text(encoding="utf-8")]
+
+
+def step_model(step: dict, cfg: dict, cycle: Cycle | None = None) -> str:
+    """The model a step is given; empty when the session's own default is used."""
+    kind = _step_kind(step)
     model = str(cfg.get(f"model_{kind}") or cfg["model"] or "")
     if kind == "fix" and cfg["model_escalate"] and cycle is not None:
         index = cycle.by_id()  # a repair of a repair: the first try's model already failed at it
         if any(f.status in ("pending", "in-progress") and selection.root_of(f, index)[1] >= 2 for f in cycle.fixes):
             model = str(cfg["model_escalate"])
+    return model
+
+
+def command_line(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None) -> list[str]:
+    cmd = [str(cfg["claude"]), "-p", step.get("full_prompt") or step["prompt"], "--output-format", "json",
+           "--append-system-prompt", RULES.read_text(encoding="utf-8")]
+    model = step_model(step, cfg, cycle)
     if model:
         cmd += ["--model", model]
     if cfg["skip_permissions"]:
@@ -644,7 +654,7 @@ def second_review(project: Project, cycle: Cycle, weak: dict[str, list[str]], do
     return None
 
 
-def _set_aside(project: Project, record: dict, say, whose: str) -> None:
+def _set_aside(project: Project, record: dict, say, whose: str, cycle: Cycle | None = None, run_id: str = "-") -> None:
     """Commands the driver itself ran (an Evidence, a Verification) may write files. The tree was clean
     when they started, so what is there now is theirs: stashed, not deleted — `git stash list` in that
     repository shows it — and the next step starts clean."""
@@ -654,6 +664,8 @@ def _set_aside(project: Project, record: dict, say, whose: str) -> None:
                         f"rite run: left by {whose}", check=False)
             name = display(project.root, root) or "."
             record.setdefault("stashed", []).append(name)
+            if cycle is not None:
+                _log(project, cycle, run_id, "stash", step=record.get("n"), repo=name, whose=whose)
             say(f"    the commands of {whose} left files in {name}: stashed")
 
 
@@ -832,7 +844,12 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
     strikes: dict[str, int] = {}  # rounds of fix-all that left a task with as many open fixes as before
     with run_lock(project, cycle):
         _log(project, cycle, run_id, "start", phase=only_phase, gate=cfg["phase_gate"],
-             acked=sorted(acked))
+             acked=sorted(acked), pid=os.getpid(),
+             limits={k: cfg[k] for k in ("max_steps", "budget_usd", "phase_budget_usd", "step_budget_usd",
+                                         "step_timeout_s", "max_fix_rounds")},
+             # where it works: a reader in another process has neither this checkout nor RITE_REPOS
+             root=str(project.root), repos={display(project.root, r) or ".": str(r) for r in _repos(project)},
+             worktree={"path": str(project.root), "branch": branch_name(cycle)} if cfg.get("in_worktree") else None)
         while True:
             cycle = reload()
             for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"]), int(cfg["max_minor_rounds"])):
@@ -873,6 +890,10 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
             done_before = {i.id for i in cycle.items if i.status == "done"}
             fixes_before = {f.id for f in cycle.fixes}
             load_before = {k: v["open"] for k, v in selection.fix_load(cycle).items()}
+            _log(project, cycle, run_id, "step-start", n=len(steps) + 1,
+                 **{k: step[k] for k in ("command", "args", "phase", "why")}, prompt=label,
+                 model=step_model(step, cfg, cycle),
+                 heads={display(project.root, r) or ".": h for r, h in heads.items()})
             outcome = run_step(project, step, cfg, cycle, run_id)
             spent += float(outcome["cost_usd"] or 0)
             by_phase[str(step["phase"])] = by_phase.get(str(step["phase"]), 0.0) + float(outcome["cost_usd"] or 0)
@@ -882,6 +903,8 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
             record = {"n": len(steps) + 1, **{k: step[k] for k in ("command", "args", "phase", "why")},
                       "prompt": label,
                       **outcome, "changed": fingerprint(project, cycle) != before_print,
+                      "closed": [i.id for i in cycle.items if i.status == "done" and i.id not in done_before],
+                      "opened": [f.id for f in cycle.fixes if f.id not in fixes_before],
                       "check_errors": findings, "audit": problems}
             steps.append(record)
             _log(project, cycle, run_id, "step", **record)
@@ -927,7 +950,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                     for d in unstable_evidence(project, cycle, new, int(cfg["stability_runs"])):
                         _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="unstable")
                         say(f"  asked {d['id']}: {d['question']}")
-                    _set_aside(project, record, say, "the evidence of " + ", ".join(new))
+                    _set_aside(project, record, say, "the evidence of " + ", ".join(new), cycle, run_id)
                     cycle = reload()
                 closed = [f.id for f in cycle.fixes if f.status == "done" and f.id not in done_before]
                 if step["command"] == "fix-all" and not step["recheck"]:
@@ -949,7 +972,8 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 _log(project, cycle, run_id, "verify", step=record["n"], **found)
                 for o in found["opened"]:
                     say(f"    {o['red']} is red again: opened {o['id']} (origin {o['origin']})")
-                _set_aside(project, record, say, "the verification of " + ", ".join(r["id"] for r in found["ran"]))
+                _set_aside(project, record, say, "the verification of " + ", ".join(r["id"] for r in found["ran"]),
+                           cycle, run_id)
                 left = [p for p in audit(project, heads) if "uncommitted" in p]
                 if not left:
                     continue
@@ -975,6 +999,29 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
     return result
 
 
+ADVICE = {
+    "decisions": "answer the queue (/rite:decide, or `rite decision answer`), then run again",
+    "gate": "read the phase's review file; run again and the next phase starts",
+    "phase-done": "the phase asked for is finished and reviewed; run again without --phase to go on",
+    "done": "close the cycle: /rite:close-cycle {cycle}",
+    "blocked": "every item left waits on something: unblock it or answer what blocks it, then run again",
+    "no-progress": "read what the step reported (`rite run {cycle} --log --tail 5`): the same step would run again",
+    "permission": "allow what is safe in [run].allowed_tools (`rite permissions` lists what a step is given), then run again",
+    "step-failed": "read the step's last lines (`rite run {cycle} --log --tail 5`); running again resumes from the state",
+    "timeout": "raise [run].step_timeout_s or split the work; running again resumes from the state",
+    "check": "`rite check` names what is inconsistent: repair the bookkeeping before running again",
+    "audit": "look at what the step left (`git status`, `git log`) before running again",
+    "max-steps": "run again to go on, or raise [run].max_steps",
+    "budget": "run again with a higher --budget to go on",
+    "anomaly": "look at what the costly step did (`rite run {cycle} --log --tail 5`) before more is spent",
+}
+
+
+def advice(stop: dict | None, cycle_name: str) -> str:
+    """One line on what lets a stopped run go on."""
+    return ADVICE.get(str((stop or {}).get("reason")), "").format(cycle=cycle_name)
+
+
 def render(result: dict) -> str:
     if result["dry_run"]:
         step = result["next"]
@@ -991,6 +1038,8 @@ def render(result: dict) -> str:
         lines.append(f"  {s['n']}. {s['prompt']} — {s['seconds']}s" + ("" if s["changed"] else " (nothing changed)"))
     stop = result["stop"]
     lines.append(f"stopped: {stop['reason']} — {stop['detail']}")
+    if advice(stop, result["cycle"]):
+        lines.append(f"next: {advice(stop, result['cycle'])}")
     if result.get("notify_error"):
         lines.append(result["notify_error"])
     for item in result.get("look_at") or []:

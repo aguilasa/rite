@@ -31,10 +31,14 @@ class ParsePsTest(unittest.TestCase):
             " 102 python3 /src/rite/bin/rite.py serve --root /work/repo --port 3001",
             " 103 python3 /h/.claude/plugins/cache/rite/rite/0.34.0/bin/rite.py status",
             " 104 vim serve.txt",
+            # the shell that started a board, and one that looks for it: neither is a board
+            " 105 /usr/bin/zsh -c cd /work/repo; nohup python /src/rite/bin/rite.py serve --restart &",
+            " 106 sh -c pgrep -f 'bin/rite.py serve'",
+            " 107 /src/rite/bin/rite serve",
         ])
         found = boardproc.parse_ps(text)
         self.assertEqual([(p["pid"], p["version"], p["root"]) for p in found],
-                         [(101, "0.34.0", None), (102, None, "/work/repo")])
+                         [(101, "0.34.0", None), (102, None, "/work/repo"), (107, None, None)])
         self.assertEqual(found[0]["rite_root"], "/h/.claude/plugins/cache/rite/rite/0.34.0")
 
 

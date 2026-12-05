@@ -472,9 +472,16 @@ class RunTest(unittest.TestCase):
         self.run_cycle()
         code, out, _ = self.fx.rite("run", "alpha", "--log", "--json")
         log = json.loads(out)
-        self.assertEqual([e["event"] for e in log["entries"]], ["start", "step", "step", "step", "stop"])
+        self.assertEqual([e["event"] for e in log["entries"]],
+                         ["start", "step-start", "step", "step-start", "step", "step-start", "step", "stop"])
+        start, first = log["entries"][0], log["entries"][1]
+        self.assertEqual(start["limits"]["max_steps"], 40)
+        self.assertIn(".", start["repos"])
+        self.assertEqual((first["n"], first["command"]), (1, "execute-phase"))
+        self.assertTrue(first["heads"]["."])
+        self.assertEqual(log["entries"][2]["closed"], ["ALP-TASK-01", "ALP-TASK-02"])
         self.assertIn("/.git/rite/", log["journal"])
-        self.assertEqual(log["entries"][1]["cost_usd"], 0.5)
+        self.assertEqual(log["entries"][2]["cost_usd"], 0.5)
         self.assertEqual(self.fx.git("status", "--porcelain"), "")
 
     def test_a_second_driver_on_the_same_cycle_is_refused(self):
