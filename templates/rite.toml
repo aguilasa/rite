@@ -61,6 +61,7 @@ ticket_format    = "Refs: {ticket}"         # where a cycle's `ticket:` goes; "{
 [guards]
 read_only        = []                       # globs; Edit/Write blocked by the hook
 read_only_reason = ""
+protected        = []                       # folders never deleted or overwritten, also ~/.config/rite/guards.toml
 # [[guards.generated]]
 # paths     = ["src/gen/**"]
 # generator = "tools/gen.py"
@@ -105,6 +106,9 @@ claude = "claude"                           # the program each step runs
 model = ""                                  # "" keeps the default; model_execute / model_review / model_fix override
 permission_mode = "acceptEdits"             # a headless step cannot be asked: what is not allowed is denied
 worktree = false                            # true: run on the branch rite/run-<cycle>, in a checkout of its own
+bash = ""                                   # "sandbox" | "open" | "off"; "" asks before the run (docs/RUN.md)
+sandbox_write = []                          # with "sandbox": more folders a step may write, e.g. ["~/games/work"]
+sandbox_network = []                        # with "sandbox": domains a step may reach
 auto_allow = true                           # give a step the rules `rite permissions` lists
 allowed_tools = []                          # added to the project's own allow list, e.g. ["Bash(npm test:*)"]
 skip_permissions = false                    # true only on a machine you can throw away

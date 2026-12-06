@@ -165,7 +165,8 @@ gets no ticket reference.
 
 ## `[guards]`
 
-Enforced by the plugin's `PreToolUse` hook on `Edit`, `Write` and `NotebookEdit`. Globs match the path
+Enforced by the plugin's `PreToolUse` hooks on `Edit`, `Write` and `NotebookEdit`, and on `Bash` for
+`protected`. Globs match the path
 relative to the repository holding it: the root, or one of `[repos]`. When the event's folder has no
 `rite.toml`, the hook reads the one of `$CLAUDE_PROJECT_DIR`.
 
@@ -173,6 +174,7 @@ relative to the repository holding it: the root, or one of `[repos]`. When the e
 | --- | --- | --- |
 | `read_only` | `[]` | Globs that must never be written (`**` any depth, `*` one segment). Work that needs one changed is marked `blocked` until a commit changes it (a fix's `unblocked_by` checks the path). |
 | `read_only_reason` | `""` | Shown when a write is blocked. |
+| `protected` | `[]` | Folders outside the project that nothing may delete, move or overwrite: refused by the edit hook and by the Bash hook (`rm`, `mv`, `>`, `find -delete`, …), in every session the plugin is loaded in; unreadable under the sandbox. Added to the user's own list, `protected` in `~/.config/rite/guards.toml`, which holds for every project. |
 | `[[guards.generated]]` | — | Tables with `paths` (globs), `generator` (what to edit instead) and optional `check` (command proving output matches the generator). `rite run` runs `check` when a step's commit changed such a path and stops if it fails; without `check` the change is only noted. Only these guard: a profile's Generated artifacts line no entry covers is a `check` warning. |
 
 ```toml
@@ -266,7 +268,12 @@ Statuses and severities are fixed, not configurable:
 | `allowed_tools` | `[]` | `--allowedTools`, added to the project's own allow list |
 | — | | `RITE_REPOS` in the environment (a JSON object, name to folder) replaces the folder of the `[repos]` names it gives; `rite run --worktree` sets it for its steps |
 | `worktree` | `false` | run in a git worktree on the branch `rite/run-<cycle>`; `rite run --land` fast-forwards your branch to it ([RUN.md](RUN.md#a-checkout-of-its-own)) |
-| `worktree_bash` | `true` | in that worktree, allow a step every Bash command |
+| `bash` | `""` | what a step may run ([RUN.md](RUN.md#bash-ask-once-then-three-modes)): `"sandbox"` every Bash command in a checkout of its own, confined by the OS sandbox; `"open"` the same without the sandbox; `"off"` only the generated rules; `""` asked before the run when it can be, `off` otherwise. `sandbox` and `open` turn on `worktree`. `rite run --bash` overrides it; `--remember` writes the answer here |
+| `worktree_bash` | `true` | read only while `bash` is `""`: with `worktree = true`, `true` means `open` and `false` means `off` |
+| `denied_tools` | `[]` | rules denied to a step with every Bash command, on top of Rite's own (`git push`, `git reset --hard`, `sudo`, `rm -rf ~`, …), e.g. `["Bash(docker:*)"]` |
+| `sandbox_write` | `[]` | with `bash = "sandbox"`: folders a step may write besides the run's checkouts, their git directories and the temp folder (`~` expanded), e.g. a game's work folder |
+| `sandbox_network` | `[]` | with `bash = "sandbox"`: domains a step may reach (`"registry.npmjs.org"`); empty: none |
+| `sandbox_sockets` | `[]` | with `bash = "sandbox"`: Unix sockets a step may use, e.g. `["/tmp/.X11-unix"]` for a program that opens a window |
 | `auto_allow` | `true` | also give a step the Bash rules generated from the repository: Rite's CLI, non-destructive git, the gates, the commands open items name (`rite permissions`) |
 | `skip_permissions` | `false` | `true`: `--dangerously-skip-permissions` instead. Only on a machine you can throw away |
 | `claude_args` | `["--strict-mcp-config"]` | more arguments, appended as written; the default starts a step without the user's MCP servers (measured at over half of a step's cost) |
@@ -284,7 +291,7 @@ Statuses and severities are fixed, not configurable:
 | `notify` | `""` | a command run when the run stops, with `RITE_RUN_CYCLE`, `RITE_RUN_STOP`, `RITE_RUN_DETAIL`, `RITE_RUN_COST`, `RITE_RUN_STEPS`, `RITE_RUN_DECISIONS` in its environment |
 | `env_strip` | `true` | a step's environment loses the variables that look like a secret (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`, …), except the session's own (`ANTHROPIC_*`, `CLAUDE_*`) |
 | `env_keep` | `[]` | variables a step keeps whatever their name |
-| `sandbox` | `false` | start a step with Claude Code's Bash sandbox on (`--settings`): writes confined to the working folder, no network of its own. Needs `bubblewrap` and `socat` on Linux; not exercised by Rite's own tests against a real session |
+| `sandbox` | `false` | older form of `bash = "sandbox"` for the Bash a step already has (`allowed_tools`): the sandbox settings, checked before the first step. Prefer `bash` |
 | `max_fix_rounds` | `3` | a fix deeper than this in fixes on fixes is queued for the user instead of retried; `0`: no limit |
 | `step_timeout_s` | `2700` | a step past it is killed and the run stops |
 | `budget_usd` | `0` | the run stops once its steps spent this; `0`: no limit |

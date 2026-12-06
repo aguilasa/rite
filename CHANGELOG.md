@@ -6,6 +6,19 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ### Added
 
+- **`rite run` asks once whether steps may run every Bash command, and guards them when they may**:
+  `[run].bash` is `sandbox` (recommended: a checkout of its own, Claude Code's OS sandbox with writes
+  confined to the run's checkouts, no network, credential folders unreadable, `failIfUnavailable`),
+  `open` (the same without the sandbox) or `off` (the generated rules only). `/rite:run`, `/rite:init`
+  and `rite run` in a terminal ask when it is empty; `--bash` answers, `--remember` writes the answer
+  to `rite.toml`. With every Bash command, a step is denied `git push`, `git reset --hard`, `sudo`,
+  `rm -rf ~` and the like (`[run].denied_tools` adds), loses SSH agent and askpass variables, has git
+  without network, and each step leaves `refs/rite/before/<run>/<n>` to go back to. A machine where
+  the sandbox cannot run stops the run before its first step (`sandbox`), naming what is missing.
+- **Protected paths**: `~/.config/rite/guards.toml` (`protected = [...]`, every project) and
+  `[guards].protected` name folders no edit and no Bash command may delete, move or overwrite; a new
+  Bash hook refuses such commands in every session, and inside a run also destructive commands
+  outside the run's checkouts and `kill` of processes the step did not start.
 - **The board places a run in its phase and follows it into its own checkout**: a rail (execute →
   review → fix → phase review) marks where the run is; the steps left are priced by the repository's
   own history; a stopped run names the step a new start would run. A run with `--worktree` is shown

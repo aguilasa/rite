@@ -56,6 +56,7 @@ waits only on you does not hold the next one: what can run, runs.
 | `audit` | the step left uncommitted files, rewrote history, committed a read-only path, or committed a generated path its `check` rejects | 1 |
 | `max-steps`, `budget` | `[run].max_steps`, `[run].budget_usd` or `[run].phase_budget_usd` reached | 1 |
 | `anomaly` | a step cost several times the median of its kind (`[run].anomaly_factor`) | 1 |
+| `sandbox` | `[run].bash = "sandbox"` and the OS sandbox cannot run on this machine; no step ran | 1 |
 
 After a stop with exit 1, read `rite run <cycle> --log`, repair, and run again: the run resumes from
 the state.
@@ -181,17 +182,16 @@ What a real run showed (`examples/python-minimal`, 2026-12-04): the generated li
 thread of a step, but workers and reviewers also run commands nobody wrote down beforehand — a `cd`
 into an exported copy, a pipe through a tool not listed — and are denied those. The run degrades
 without breaking (a task done in the main thread, a finding dropped for lack of output, a decision
-queued), but a review is thinner than one with Bash allowed. For full reviews, add `"Bash"` to
-`[run].allowed_tools` on a branch or worktree you can discard, or use `skip_permissions` in a
-container.
+queued), but a review is thinner than one with Bash allowed. For full reviews, give steps Bash with
+`[run].bash` (below).
 
 Measured again on `examples/node-minimal` with Claude Code 2.1.336 (2026-12-06), the generated
-list alone (`worktree_bash = false`, nothing in `allowed_tools`) drove the cycle to `done` for $1.42,
+list alone (`bash = "off"`, nothing in `allowed_tools`) drove the cycle to `done` for $1.42,
 the planted defect found and repaired. Of 16 denied calls, all were Bash lines a reviewer wrote on
 its own: several commands joined by `;` or `&&`, a `cd` into the checkout first, a criterion's
 command with other arguments. The step's rules tell the main thread to run one command per call;
 subagents do not see them. Before the generators of `[[guards.generated]]` were allowed, the same run
-stopped on its first task. `python tests/e2e/run_driver.py --no-bash` repeats this run.
+stopped on its first task. `python tests/e2e/run_driver.py --bash off` repeats this run.
 
 The same run measured cost: a step started with the user's MCP servers cost $1.41; the same kind of
 step without them, $0.54. `[run].claude_args` defaults to `["--strict-mcp-config"]` for that reason;
@@ -199,6 +199,59 @@ set it to `[]` when a step needs a server.
 
 `[run].skip_permissions = true` passes `--dangerously-skip-permissions`. Use it only on a machine you
 can throw away (a container, a VM): the audit below reports damage, it does not prevent it.
+
+### Bash: ask once, then three modes
+
+Whether a step may run every Bash command is asked once, before the first step: `/rite:run` asks
+after its dry run when `[run].bash` is empty, and `rite run` asks in a terminal (never from cron or a
+pipe, where an empty `bash` acts as `off`). The answer is good for this run, or — `--remember` —
+written to `[run].bash` of `rite.toml` and committed (`chore(rite): run bash = …`).
+`rite run --bash {sandbox,open,off}` answers without the question.
+
+| `[run].bash` | What a step gets |
+| --- | --- |
+| `"sandbox"` (recommended) | a checkout of its own, every Bash command, confined by Claude Code's OS sandbox: writes only in the run's checkouts, their git directories, the temp folder and `[run].sandbox_write`; no network but `[run].sandbox_network`; no Unix sockets but `[run].sandbox_sockets`; `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials` and the protected paths unreadable |
+| `"open"` | a checkout of its own and every Bash command, with the guards below but no sandbox |
+| `"off"` | only the generated rules above |
+| `""` | not decided yet: asked when it can be, `off` otherwise (`worktree_bash = true` with `worktree = true` keeps meaning `open`, as before) |
+
+`sandbox` and `open` turn on `worktree` by themselves; `--no-worktree` with either is refused. The
+sandbox is started with `failIfUnavailable`: a step never runs unconfined when `sandbox` was asked.
+Before the first step, the driver checks what Linux needs (`bwrap`, `socat`, and a user namespace
+inside another one) and stops with `sandbox` when one is missing, naming it. Some distributions
+forbid the nested namespace through an AppArmor profile for `bwrap`; on such a machine the sandbox
+cannot run until that profile is changed, which is the machine owner's call: choose `open` or `off`
+meanwhile. macOS needs nothing; Windows has no sandbox.
+
+Whenever a step has every Bash command (`sandbox` or `open`), these hold as well:
+
+- **denied outright** (`--disallowedTools`, which wins over any allow rule): `git push`,
+  `git reset --hard`, `git clean`, `git checkout --`, `git restore`, `git branch -D`,
+  `git worktree remove`, `git filter-branch`, `git update-ref -d`, `git reflog expire`,
+  `git gc --prune`, `sudo`, `doas`, `rm -rf /`, `rm -rf ~`, `chmod -R`, `chown -R`, `mkfs`, `dd`, and
+  what `[run].denied_tools` adds. A rule is matched per part of a compound command, but `sh -c` gets
+  past it: the layers below do not rely on it;
+- **no credentials**: the step's environment loses `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, `GIT_ASKPASS`,
+  `SSH_ASKPASS`, `GPG_AGENT_INFO` and inherited `GIT_CONFIG*`, besides the secrets of `env_strip`;
+- **git without network**: `protocol.allow=never` (local paths stay allowed) through `GIT_CONFIG_*`,
+  so a push, fetch or clone to a remote fails in git itself; the driver, outside the session, still
+  compares branches;
+- **a ref before every step**: `refs/rite/before/<run>/<n>` holds each repository's HEAD before the
+  step (the last five runs are kept); when the audit finds history rewritten it names the
+  `git reset --keep` that goes back;
+- **a hook on Bash** (`hooks/guard_bash.py`, in every session the plugin is loaded in, not only a
+  run's): a command that would delete, move, truncate or overwrite (`rm`, `mv`, `shred`, `truncate`,
+  `find -delete`, `git clean`, `dd of=`, `>`) a path under a protected path is refused. Inside a run
+  (`RITE_RUN=1`) it also refuses such a command on a path outside the run's checkouts, the temp folder
+  and `sandbox_write`, `pkill`/`killall`, and `kill` of a process the step did not start. It reads the
+  command's text: it catches accidents, not a step bent on getting past it.
+
+Protected paths are the user's, for every project: `~/.config/rite/guards.toml` (or
+`$XDG_CONFIG_HOME/rite/guards.toml`) holds `protected = ["~/ROMs", "~/Documents"]`; a project adds
+its own in `[guards].protected`. The edit hook refuses an edit or a write there too.
+
+The run's `start` in the journal records the mode (`bash`), whether the sandbox is on and the denied
+rules; the board shows the mode beside the run (`Bash: open` in yellow).
 
 ### A checkout of its own
 
@@ -211,11 +264,10 @@ each named repository gets a checkout of its own on the same branch, the steps f
 `RITE_REPOS` (which overrides the paths of `rite.toml` for that run), and `--land` moves every
 repository or none. A workspace (`rite.toml` outside git) has nothing to branch: run without it.
 
-There, a step may run any Bash command (`[run].worktree_bash`, default `true`): workers and reviewers
-run what nobody listed beforehand, and a review without Bash is a thin one. This keeps your tree and
-branch out of reach — not the machine: a command can still write outside the checkout or reach the
-network. The step's rules forbid a push, and the audit below still runs; for code you do not trust,
-use a container.
+There, with `bash = "sandbox"` or `"open"`, a step may run any Bash command: workers and reviewers
+run what nobody listed beforehand, and a review without Bash is a thin one. `open` keeps your tree
+and branch out of reach and the guards above in force, not the whole machine: for code you do not
+trust, use `sandbox`, or a container.
 
 A step is started with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (unless the variable is already
 set): a session with no terminal waits only a few minutes for subagents started in the background
