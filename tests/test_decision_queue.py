@@ -90,6 +90,18 @@ class DecisionQueueTest(unittest.TestCase):
         f = fields(self.cyc / f"{fix}.md")
         self.assertEqual((f["status"], f["unblocked_by"]), ("pending", None))
 
+    def test_a_fix_blocked_on_a_question_about_no_item_is_handed_its_answer(self):
+        fix = self.fix()
+        d = self.ask()["id"]  # asked about no item in particular
+        self.js("mark", fix, "blocked", "--cycle", "alpha", "--reason", "waits on the user", "--unblocked-by",
+                f'sh "$RITE_HOME/bin/rite" decision check {d} --cycle alpha', "--commit")
+        self.js("decision", "answer", d, "--cycle", "alpha", "--answer", "Defer")
+        self.js("mark", fix, "pending", "--cycle", "alpha", "--reason", "answered", "--commit")
+        ctx = self.js("context", fix)
+        [part] = [x for x in ctx["parts"] if "decisions on" in x["name"]]
+        self.assertIn("carried out as written", part["name"])
+        self.assertIn("answer: Defer", part["text"])
+
     def test_an_item_waiting_on_two_decisions_returns_after_the_last(self):
         first = self.ask("--item", "ALP-TASK-01", "--block")["id"]
         second = self.ask("--item", "ALP-TASK-01", "--block")["id"]

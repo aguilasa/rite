@@ -261,9 +261,15 @@ def context(project: Project, *, item_id: str, cycle_name: str | None = None) ->
                           "text": "\n".join(f"- {f.id} [{f.status}] {f.title} — commit "
                                             f"{f.fields.get('done_commit') or 'none'} — {display(project.root, f.path)}"
                                             for f in reversed(chain))})
-    asked = decisionsmod.for_item(cycle, item.id)
-    if asked:  # what the user decided about this item, and what still waits on them
-        parts.append({"name": f"{display(project.root, decisionsmod.path_of(cycle))} (decisions on {item.id})",
+    # what the user decided about this item, and what still waits on them: the decisions asked about
+    # it, and those its document names (a block on a decision asked about no item in particular)
+    named = set(re.findall(r"\bDEC-[A-Za-z0-9]+-\d+\b", item.path.read_text(encoding="utf-8", errors="replace")))
+    asked = [d for d in decisionsmod.load(cycle) if d.get("item") == item.id or d.get("id") in named]
+    if asked:
+        parts.append({"name": f"{display(project.root, decisionsmod.path_of(cycle))} (decisions on {item.id}: "
+                              "an answer is the user's choice, carried out as written: a new task asked for is a new "
+                              "task the item points at, an answer that cannot be followed is asked again — "
+                              "DECISIONS.md § Answers)",
                       "text": "\n".join(decisionsmod.render(d) for d in asked)})
 
     budget = int(project.cfg["output"]["context_kb"]) * 1024

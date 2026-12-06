@@ -31,3 +31,11 @@ before and never open this file.
 - With `--yes`, or when questions cannot be asked: ask nothing, apply the recommended option of each
   local decision and list `assumed: <decision> → <choice>`; never one that deletes, moves or
   overwrites files.
+
+## Answers
+
+An answered decision (`rite context` lists those about the item, and those its document names) is
+the user's choice: carry out its answer as written. An answer that asks for a new task is a new task
+(`rite new-task`), and the item points at it (`rite defer <ID> --tracked-in <task>` for a fix), not
+the work done in its place. An answer that cannot be carried out as written is a new question
+(`rite decision new`), never another way of your own.

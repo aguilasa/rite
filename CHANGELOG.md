@@ -111,6 +111,10 @@ All notable changes to this project are documented here. Versions follow [SemVer
   announced themselves is found by its process, and any command line containing `bin/rite.py serve`
   counted — the shell running `nohup … rite.py serve --restart &` included. Only a process whose
   program is the launcher, or the interpreter running it, is a board.
+- **An answered decision is carried out as answered**: a fix blocked on a decision asked about no
+  item did not see the answer in `rite context`, and a step did the work its own way where the user
+  had chosen a new task. `context` now lists every decision the item's document names, and the
+  commands say an answer is followed as written, or asked again — never replaced.
 - **A fix repaired in Rite's own documents closes on their commit**: in a split layout a fix inherits
   its task's repository, and one that only corrects the plan or a script of the cycle was refused at
   `finish --sha` ("not a commit in gt3") and had to close with `--no-repo`. A commit found in the
