@@ -409,6 +409,15 @@ def allow_list(project: Project, cycle: Cycle | None = None) -> list[str]:
     rules += [f"Bash(git {sub}:*)" for sub in GIT_ALLOWED]
     rules += [f"Bash({tool}:*)" for tool in READ_ONLY]  # what a command line is piped through
     commands = [str(g) for g in project.cfg["gates"]["global"] if isinstance(g, str)]
+    # a generator is run to change its output, and its check to prove it did: the check is a command;
+    # `<generator> --check` (or `--verify`) names the generator's own command line too
+    for gen in project.cfg["guards"]["generated"]:
+        check = str(gen.get("check") or "").strip()
+        if check:
+            commands.append(check)
+            base = re.sub(r"\s+--(?:check|verify)\s*$", "", check)
+            if base != check:
+                commands.append(base)
     for item in (cycle.items if cycle else []):
         if item.status in ("done", "skipped", "stale", "deferred"):
             continue
@@ -438,6 +447,34 @@ def step_model(step: dict, cfg: dict, cycle: Cycle | None = None) -> str:
         if any(f.status in ("pending", "in-progress") and selection.root_of(f, index)[1] >= 2 for f in cycle.fixes):
             model = str(cfg["model_escalate"])
     return model
+
+
+# The Claude Code `rite run` was last proven with end to end: a step reads its `stream-json` and sets
+# CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, both Claude Code's own; another version may change either.
+TESTED_CLAUDE = (2, 1, 336)
+
+
+def claude_version(cfg: dict) -> str | None:
+    """`claude --version`, as `x.y.z`; None when it cannot be read."""
+    try:
+        out = subprocess.run([str(cfg["claude"]), "--version"], capture_output=True, text=True, timeout=30,
+                             stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", out)
+    return found.group(0) if found else None
+
+
+def version_warning(version: str | None) -> str | None:
+    """A line to say when the Claude Code that runs the steps is not the one `rite run` was proven with."""
+    tested = ".".join(map(str, TESTED_CLAUDE))
+    if version is None:
+        return f"could not read `claude --version`; rite run was tested with Claude Code {tested}"
+    got = tuple(int(x) for x in version.split("."))
+    if got[:2] != TESTED_CLAUDE[:2] or got < TESTED_CLAUDE:
+        return (f"Claude Code {version} runs the steps; rite run was tested with {tested}. Watch the first "
+                "step: a change in its output format or in background subagents shows there")
+    return None
 
 
 def command_line(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None) -> list[str]:
@@ -938,6 +975,10 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                                                "phase_gate", "step_timeout_s")},
                 "command": command_line(project, step, cfg, cycle) if step["kind"] == "step" else None}
     run_id = uuid.uuid4().hex[:8]
+    version = claude_version(cfg)
+    warning = version_warning(version)
+    if warning:
+        say(f"rite run: {warning}")
     steps: list[dict] = []
     tried: set[str] = set()
     spent = 0.0
@@ -948,7 +989,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
     strikes: dict[str, int] = {}  # rounds of fix-all that left a task with as many open fixes as before
     with run_lock(project, cycle):
         _log(project, cycle, run_id, "start", phase=only_phase, gate=cfg["phase_gate"],
-             acked=sorted(acked), pid=os.getpid(),
+             acked=sorted(acked), pid=os.getpid(), claude_version=version, version_warning=warning,
              limits={k: cfg[k] for k in ("max_steps", "budget_usd", "phase_budget_usd", "step_budget_usd",
                                          "step_timeout_s", "max_fix_rounds")},
              # where it works: a reader in another process has neither this checkout nor RITE_REPOS

@@ -14,6 +14,9 @@ This session is one step of `rite run`: a program drives the cycle and nobody ca
 - A finding you drop (no runnable evidence, a duplicate, out of the item's scope) is recorded, not
   lost: `rite run <cycle> --note "<the finding and why it was dropped>" --kind dropped --item <ID>`.
 - `rite context <ID>` may carry decisions already answered about the item: follow the answer.
+- Commands are allowed by their first words: run one command per Bash call (a pipe into `grep`,
+  `head`, `wc` is fine), name Rite's CLI by its full path as `rite begin` gives it, never through a
+  shell variable (`R=…; $R …` is denied), and read only inside the working folder.
 - Never push, never `--force`, never bypass a hook. Leave the working tree clean: what is not
   committed is lost to the next step.
 - End with the command's report; the program reads the cycle's state, not your words.

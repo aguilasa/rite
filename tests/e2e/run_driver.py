@@ -1,6 +1,6 @@
 """`rite run` end to end with a real headless Claude Code (costs tokens; not in unittest).
 
-    python tests/e2e/run_driver.py [--example python-minimal] [--model sonnet] [--keep] [--budget 3]
+    python tests/e2e/run_driver.py [--example python-minimal] [--model sonnet] [--keep] [--budget 3] [--no-bash]
 
 The example ships a planned cycle. The driver runs it in a worktree, on its own branch:
   1. `rite run --max-steps 1`     -> the first phase's tasks done, on the run's branch only
@@ -43,6 +43,8 @@ def main() -> int:
     ap.add_argument("--example", default="python-minimal")
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--no-bash", action="store_true",
+                    help="worktree_bash = false: steps get only the rules generated from the repository")
     ap.add_argument("--budget", type=float, default=3.0, help="what the whole test may spend, in USD")
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
@@ -52,6 +54,7 @@ def main() -> int:
     os.environ["XDG_CACHE_HOME"] = str(tmp / "cache")  # the run's worktrees die with the test
     with (repo / "rite.toml").open("a", encoding="utf-8") as fh:
         fh.write(f'\n[run]\nmodel = "{args.model}"\nworktree = true\n'
+                 + ("worktree_bash = false\n" if args.no_bash else "") +
                  f'claude_args = ["--strict-mcp-config", "--plugin-dir", {json.dumps(str(ROOT))}]\n')
     sh(repo, "git", "commit", "-q", "-am", "chore: run config")
     print(f"example: {args.example}\nrepo: {repo}")

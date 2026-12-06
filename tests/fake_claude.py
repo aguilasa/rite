@@ -40,6 +40,9 @@ def state(cycle, name):
 
 
 def main():
+    if sys.argv[1:] == ["--version"]:
+        print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.336 (Claude Code)"))
+        return
     scenario_file = os.environ.get("FAKE_CLAUDE")
     sc = json.loads(Path(scenario_file).read_text()) if scenario_file else {}
     prompt = sys.argv[sys.argv.index("-p") + 1].splitlines()[0]

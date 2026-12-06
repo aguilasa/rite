@@ -18,6 +18,13 @@ decisions when it stops on them and starts it again; the conversation holds only
 Each step is a fresh session: the context of one never grows into the next, and a run that stops
 resumes from the state, not from a transcript.
 
+> **Experimental.** `rite run` is new in this version. It was proven end to end with Claude Code
+> 2.1.336 on Linux, on the two examples (`tests/e2e/run_driver.py`) and on one phase of a real
+> product (a C++ game with a build, a GUI and a separate documents repository). It spends real money
+> without asking: always give it `--budget`. A run on another Claude Code says so when it starts
+> (`claude --version` is in the journal's `start`); macOS should behave as Linux, Windows has not been
+> run (a timed-out step is killed with `taskkill /T`).
+
 ## The order
 
 Per phase, in the cycle's order:
@@ -95,6 +102,17 @@ tried. `[run].model_escalate` names a stronger model for a fix step once such a 
 - Waiting costs nothing: the driver is a plain process, and a run stopped on decisions holds no session.
 - `rite stats` counts what the runs of a cycle spent and wasted.
 
+What runs cost, measured (December 2026, Claude Code 2.1.336):
+
+| Where | One phase, execute to phase review | Dearest step |
+| --- | --- | --- |
+| `examples/node-minimal` (2 tasks, Sonnet) | $1.30 | — |
+| a C++ game (4 tasks, the default model, builds and runs the game in every review) | about $30 | `review-all`, about $4.40 per task |
+
+A review that builds and tests is the dearest step: each task's reviewer rebuilds and reruns what the
+task claimed. Size `--budget` on the first phase, then let `--dry-run` price the rest from this
+repository's own steps.
+
 ## Criteria that measure nothing
 
 A reviewer reruns a task's done criteria; a criterion that would have passed with nothing done
@@ -166,6 +184,14 @@ without breaking (a task done in the main thread, a finding dropped for lack of 
 queued), but a review is thinner than one with Bash allowed. For full reviews, add `"Bash"` to
 `[run].allowed_tools` on a branch or worktree you can discard, or use `skip_permissions` in a
 container.
+
+Measured again on `examples/node-minimal` with Claude Code 2.1.336 (2026-12-06), the generated
+list alone (`worktree_bash = false`, nothing in `allowed_tools`) drove the cycle to `done` for $1.42,
+the planted defect found and repaired. Of 16 denied calls, all were Bash lines a reviewer wrote on
+its own: several commands joined by `;` or `&&`, a `cd` into the checkout first, a criterion's
+command with other arguments. The step's rules tell the main thread to run one command per call;
+subagents do not see them. Before the generators of `[[guards.generated]]` were allowed, the same run
+stopped on its first task. `python tests/e2e/run_driver.py --no-bash` repeats this run.
 
 The same run measured cost: a step started with the user's MCP servers cost $1.41; the same kind of
 step without them, $0.54. `[run].claude_args` defaults to `["--strict-mcp-config"]` for that reason;

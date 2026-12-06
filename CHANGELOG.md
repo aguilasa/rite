@@ -111,6 +111,16 @@ All notable changes to this project are documented here. Versions follow [SemVer
   announced themselves is found by its process, and any command line containing `bin/rite.py serve`
   counted — the shell running `nohup … rite.py serve --restart &` included. Only a process whose
   program is the launcher, or the interpreter running it, is a board.
+- **A step may run the generators the repository declares**: with the default permissions (no
+  `Bash` in `[run].allowed_tools`) the first step of `examples/node-minimal` was denied
+  `node tools/gen-exports.mjs` and blocked its first task. The rules generated for a step now carry
+  each `[[guards.generated]]` `check` and, when it ends in `--check` or `--verify`, the generator's
+  own command line. The step's rules also say how commands are matched: one per call, Rite's CLI by
+  its path, no shell variables.
+- **`rite run` says which Claude Code runs its steps**: `claude --version` goes into the journal's
+  `start`, and a version other than the one the driver was proven with (2.1.336) is said when the
+  run starts — a step depends on its `stream-json` output and on `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`.
+  `docs/RUN.md` marks the run experimental, with measured costs and the platforms it ran on.
 - **An answered decision is carried out as answered**: a fix blocked on a decision asked about no
   item did not see the answer in `rite context`, and a step did the work its own way where the user
   had chosen a new task. `context` now lists every decision the item's document names, and the

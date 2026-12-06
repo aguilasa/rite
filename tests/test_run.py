@@ -387,6 +387,12 @@ class RunTest(unittest.TestCase):
         self.assertIn("Bash(./tools/smoke.sh --fast:*)", generated)
         self.assertFalse([r for r in generated if "Graphics" in r or "…" in r or "MODE=" in r])
 
+    def test_a_generator_and_its_check_are_allowed(self):
+        _, out, _ = self.fx.rite("permissions", "alpha", "--json")
+        generated = json.loads(out)["generated"]  # the fixture: check = "python tools/gen.py --check"
+        self.assertIn("Bash(python tools/gen.py --check)", generated)
+        self.assertIn("Bash(python tools/gen.py:*)", generated)
+
     def test_auto_allow_off_gives_only_what_is_configured(self):
         self.configure('auto_allow = false\nallowed_tools = ["Bash(make:*)"]\n')
         self.given()
@@ -509,6 +515,20 @@ class RunTest(unittest.TestCase):
         res = self.run_cycle()
         self.assertEqual(res["stop"]["reason"], "decisions")
         self.assertEqual(self.calls().count("/rite:fix-all alpha"), 1)  # no session to re-run a test that fails
+
+    def test_the_claude_version_is_recorded_and_another_one_said(self):
+        from rite_lib import run as runmod
+        self.assertIsNone(runmod.version_warning("2.1.336"))
+        self.assertIsNone(runmod.version_warning("2.1.400"))
+        self.assertIn("tested with 2.1.336", runmod.version_warning("2.1.300"))
+        self.assertIn("tested with 2.1.336", runmod.version_warning("2.2.0"))
+        self.assertIn("could not read", runmod.version_warning(None))
+        self.given()
+        with mock.patch.dict(os.environ, {"FAKE_CLAUDE_VERSION": "2.0.1 (Claude Code)"}):
+            got, out, err = self.fx.rite("run", "alpha", "--json")
+        self.assertIn("Claude Code 2.0.1 runs the steps", err)
+        [start] = self.journal("start")
+        self.assertEqual(start["claude_version"], "2.0.1")
 
     def test_limits_on_steps_and_on_cost(self):
         self.given()
