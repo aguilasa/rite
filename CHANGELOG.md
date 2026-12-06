@@ -111,6 +111,10 @@ All notable changes to this project are documented here. Versions follow [SemVer
   announced themselves is found by its process, and any command line containing `bin/rite.py serve`
   counted — the shell running `nohup … rite.py serve --restart &` included. Only a process whose
   program is the launcher, or the interpreter running it, is a board.
+- **`rite run` stops at a decision a blocked fix waits on**: a fix a step blocked with
+  `rite decision check DEC-…` as its exit test, on a decision asked without `--item`, was taken for
+  a fix waiting on the environment, and a session was started to re-run a test that fails until the
+  user answers. The run now stops with `decisions`.
 - **A step of `rite run` no longer loses its subagents**: a headless session started its reviewers
   in the background, ended its turn, and Claude Code stopped them after ten minutes — a review wave
   that builds and tests was paid for and recorded nothing. Steps now run with

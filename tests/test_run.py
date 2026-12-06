@@ -504,6 +504,12 @@ class RunTest(unittest.TestCase):
         self.assertEqual((res["stop"]["reason"], res["stop"]["killed"]), ("step-failed", ["Review ALP-TASK-01"]))
         self.assertNotIn("background", json.loads(self.scenario.read_text()))  # subagents in the foreground
 
+    def test_a_fix_blocked_on_an_open_decision_is_not_rechecked(self):
+        self.given(fix_on={"ALP-TASK-01": "low"}, wait_on=["FIX-ALP-001"])
+        res = self.run_cycle()
+        self.assertEqual(res["stop"]["reason"], "decisions")
+        self.assertEqual(self.calls().count("/rite:fix-all alpha"), 1)  # no session to re-run a test that fails
+
     def test_limits_on_steps_and_on_cost(self):
         self.given()
         res = self.run_cycle("--max-steps", "1", code=1)

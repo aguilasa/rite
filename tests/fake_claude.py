@@ -118,6 +118,12 @@ def main():
                 rite("decision", "new", "--cycle", cycle, "--item", f["id"], "--block", "--kind", "defer",
                      "--question", "Out of scope: defer it?", "--option", "Fix now", "--option", "Defer")
                 continue
+            if f["id"] in sc.get("wait_on", []):  # blocked on a decision asked with no item of its own
+                asked = rite("decision", "new", "--cycle", cycle, "--kind", "scope", "--question", "Widen it?",
+                             "--option", "Yes", "--option", "No")["id"]
+                rite("mark", f["id"], "blocked", "--reason", "waits on the user", "--unblocked-by",
+                     f'sh "$RITE_HOME/bin/rite" decision check {asked} --cycle {cycle}', "--commit")
+                continue
             sc["closures"] = sc.get("closures", 0) + 1
             if sc["closures"] == sc.get("green_at"):  # the repair that really repairs
                 (REPO / "held.txt").write_text("x\n")

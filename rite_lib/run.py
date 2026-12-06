@@ -258,7 +258,15 @@ def next_step(cycle: Cycle, *, gate: str = "human", acked=(), tried=(), only_pha
     re-checked — a second look would find what the first did.
     """
     index = cycle.by_id()
-    waiting_on_user = {str(d.get("item")) for d in decisions.open_of(cycle) if d.get("blocks")}
+    asked_open = decisions.open_of(cycle)
+    waiting_on_user = {str(d.get("item")) for d in asked_open if d.get("blocks")}
+    # a fix a step blocked on a decision asked earlier names it in its exit test: until the user
+    # answers, that test fails, and a session to re-run it would be paid to say so
+    open_ids = {str(d.get("id")) for d in asked_open}
+    for f in cycle.fixes:
+        named = re.search(r"\bdecision\s+check\s+(\S+)", str(f.fields.get("unblocked_by") or ""))
+        if f.status == "blocked" and named and named.group(1) in open_ids:
+            waiting_on_user.add(f.id)
     stuck: list[str] = []
     known = phasemod.phases(cycle)
     if only_phase is not None and only_phase not in known:
