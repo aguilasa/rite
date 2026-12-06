@@ -315,6 +315,11 @@ class RunTest(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(cache, ignore_errors=True))
         self.configure("worktree = true\n")
 
+    def fx_project(self):
+        from rite_lib import config
+        from rite_lib.model import Project
+        return Project(config.load(self.root))
+
     def head(self) -> str:
         return self.fx.git("rev-parse", "HEAD").strip()
 
@@ -529,6 +534,74 @@ class RunTest(unittest.TestCase):
         self.assertIn("Claude Code 2.0.1 runs the steps", err)
         [start] = self.journal("start")
         self.assertEqual(start["claude_version"], "2.0.1")
+
+    def test_every_step_is_denied_what_no_step_needs(self):
+        self.given()
+        command = self.run_cycle("--dry-run")["command"]
+        denied = command[command.index("--disallowedTools") + 1:]
+        self.assertIn("Bash(git push:*)", denied)
+        self.assertIn("Bash(git reset --hard:*)", denied)
+
+    def test_bash_open_works_in_a_checkout_of_its_own_with_every_command(self):
+        self.in_worktree()
+        self.configure("bash = \"open\"\n")
+        self.given()
+        res = self.run_cycle("--dry-run")
+        self.assertIn("Bash", res["command"])
+        self.assertEqual(res["limits"]["bash"], "open")
+        self.assertNotIn("--settings", res["command"])
+        code, _, err = self.fx.rite("run", "alpha", "--bash", "open", "--no-worktree", "--dry-run")
+        self.assertEqual(code, 1)
+        self.assertIn("checkout of the run's own", err)
+
+    def test_bash_sandbox_confines_the_step_to_its_checkouts(self):
+        from rite_lib import run as runmod
+        self.in_worktree()
+        self.configure('bash = "sandbox"\nsandbox_write = ["~/games/work"]\nsandbox_sockets = ["/tmp/.X11-unix"]\n')
+        self.given()
+        with mock.patch.object(runmod, "sandbox_problem", return_value=None):
+            res = self.run_cycle("--dry-run")
+        command = res["command"]
+        sandbox = json.loads(command[command.index("--settings") + 1])["sandbox"]
+        self.assertTrue(sandbox["failIfUnavailable"])
+        self.assertFalse(sandbox["allowUnsandboxedCommands"])
+        writes = sandbox["filesystem"]["allowWrite"]
+        self.assertIn(str((self.root / ".git").resolve()), writes)  # a worktree's commit writes there
+        self.assertIn(str(Path.home() / "games/work"), writes)
+        self.assertIn(str(Path.home() / ".ssh"), sandbox["filesystem"]["denyRead"])
+        self.assertEqual(sandbox["network"]["allowUnixSockets"], ["/tmp/.X11-unix"])
+
+    def test_a_sandbox_that_cannot_run_stops_the_run_before_its_first_step(self):
+        from rite_lib import run as runmod
+        self.given()
+        with mock.patch.object(runmod, "sandbox_problem", return_value="no bwrap here"):
+            res = self.run_cycle("--bash", "sandbox", code=1)
+        self.assertEqual((res["stop"]["reason"], res["stop"]["detail"], res["steps"]), ("sandbox", "no bwrap here", []))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_step_has_no_key_to_push_and_git_reaches_no_remote(self):
+        from rite_lib import run as runmod
+        with mock.patch.dict(os.environ, {"SSH_AUTH_SOCK": "/run/agent", "GH_TOKEN": "x", "PATH": os.environ["PATH"]}):
+            env = runmod.step_env(runmod.settings(self.fx_project()))
+        self.assertNotIn("SSH_AUTH_SOCK", env)
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertEqual((env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]), ("protocol.allow", "never"))
+
+    def test_each_step_leaves_the_head_it_started_from(self):
+        self.given()
+        before = self.head()
+        res = self.run_cycle()
+        refs = self.fx.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/rite/before").splitlines()
+        self.assertEqual(len(refs), len(res["steps"]))
+        self.assertTrue(refs[0].endswith(before))
+
+    def test_remember_writes_the_choice_and_commits_it(self):
+        self.given()
+        code, _, err = self.fx.rite("run", "alpha", "--bash", "off", "--remember", "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertIn('bash = "off"', (self.root / "rite.toml").read_text())
+        self.assertEqual(self.fx.git("log", "-1", "--format=%s").strip(), "chore(rite): run bash = off")
+        self.assertEqual(self.fx.git("status", "--porcelain"), "")
 
     def test_limits_on_steps_and_on_cost(self):
         self.given()

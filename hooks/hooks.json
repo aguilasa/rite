@@ -1,5 +1,5 @@
 {
-  "description": "Rite guards: block writes to read-only and generated paths declared in rite.toml; optional end-of-turn check.",
+  "description": "Rite guards: block writes to read-only, generated and protected paths declared in rite.toml or ~/.config/rite/guards.toml; optional end-of-turn check.",
   "hooks": {
     "PreToolUse": [
       {
@@ -8,6 +8,16 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/pyrun\" \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/pyrun\" \"${CLAUDE_PLUGIN_ROOT}/hooks/guard_bash.py\"",
             "timeout": 15
           }
         ]

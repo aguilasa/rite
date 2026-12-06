@@ -75,6 +75,9 @@ DEFAULTS: dict = {
         "read_only": [],
         "read_only_reason": "",
         "generated": [],
+        # paths outside the repository no command may delete, move or overwrite (~ expanded); the user's
+        # own list, for every project, is ~/.config/rite/guards.toml: protected = ["~/ROMs"]
+        "protected": [],
     },
     "gates": {"global": [], "shell": "bash"},
     "resources": {"serialized": []},
@@ -116,6 +119,11 @@ DEFAULTS: dict = {
     # live: a step's output is read as it comes (stream-json), so the board shows what it is doing and
     # the raw stream is kept beside the journal; false waits for the one JSON object at the end
     # verify: after a step closes fixes, the Verification of every closed fix of the same task is run again
+    # bash: what a step may run — "sandbox" every Bash command, in a checkout of its own, confined by the
+    # OS sandbox (writes to the checkouts and sandbox_write, no network but sandbox_network); "open" the
+    # same without the sandbox; "off" the rules `rite permissions` lists; "" not decided yet: the run asks
+    # when it can, otherwise "off". denied_tools: rules added to those always denied with Bash
+    # (git push, reset --hard, clean, sudo, …). sandbox_sockets: unix sockets a step may use (an X display)
     "run": {"claude": "claude", "model": "", "model_execute": "", "model_review": "", "model_fix": "",
             "permission_mode": "acceptEdits", "allowed_tools": [], "auto_allow": True, "skip_permissions": False,
             "claude_args": ["--strict-mcp-config"], "phase_gate": "human", "max_steps": 40, "max_fix_rounds": 3,
@@ -123,7 +131,8 @@ DEFAULTS: dict = {
             "worktree": False, "worktree_bash": True, "control": True,
             "notify": "", "phase_budget_usd": 0, "anomaly_factor": 4, "max_minor_rounds": 1,
             "model_escalate": "", "stability_runs": 3, "env_keep": [], "env_strip": True, "sandbox": False,
-            "second_review": False, "live": True},
+            "second_review": False, "live": True, "bash": "", "denied_tools": [], "sandbox_write": [],
+            "sandbox_network": [], "sandbox_sockets": []},
 }
 
 ENUMS = {
@@ -133,6 +142,7 @@ ENUMS = {
     ("commit", "bookkeeping"): {"separate-commit"},
     ("commit", "push"): {"never", "on-request", "after-each-item"},
     ("run", "phase_gate"): {"human", "auto"},
+    ("run", "bash"): {"", "sandbox", "open", "off"},
 }
 
 TASK_STATUSES = ("pending", "in-progress", "done", "blocked", "skipped")
@@ -278,6 +288,9 @@ def parse(root: Path, text: str) -> Config:
             errors.append(f"[repos].{name} must be the path of a git repository")
     if not isinstance(data["paths"]["default_repo"], str):
         errors.append("[paths].default_repo must be a repository name")
+    protected = data["guards"]["protected"]
+    if not isinstance(protected, list) or not all(isinstance(v, str) and v.strip() for v in protected):
+        errors.append("[guards].protected must be a list of paths")
     for gen in data["guards"]["generated"]:
         if not isinstance(gen, dict) or "paths" not in gen or "generator" not in gen:
             errors.append("[[guards.generated]] entries need 'paths' and 'generator'")
@@ -300,7 +313,8 @@ def parse(root: Path, text: str) -> Config:
             errors.append(f"[run].{key} must be true or false")
     if not isinstance(run["notify"], str) or not isinstance(run["model_escalate"], str):
         errors.append("[run].notify and [run].model_escalate must be strings")
-    for key in ("allowed_tools", "claude_args", "env_keep"):
+    for key in ("allowed_tools", "claude_args", "env_keep", "denied_tools", "sandbox_write", "sandbox_network",
+                "sandbox_sockets"):
         if not isinstance(run[key], list) or not all(isinstance(v, str) for v in run[key]):
             errors.append(f"[run].{key} must be a list of strings")
     cap = data["limits"]["review_parallel"]

@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -477,6 +478,115 @@ def version_warning(version: str | None) -> str | None:
     return None
 
 
+# Denied to every step, whatever it is allowed: a deny rule wins over an allow rule, in each part of a
+# compound command. Text rules, not a boundary (`sh -c` passes them): the accident they stop is common.
+DENIED = ("git push", "git reset --hard", "git clean", "git checkout --", "git restore", "git branch -D",
+          "git worktree remove", "git filter-branch", "git update-ref -d", "git reflog expire", "git gc --prune",
+          "sudo", "doas", "rm -rf /", "rm -rf ~", "rm -rf $HOME", "chmod -R", "chown -R", "mkfs", "dd")
+
+
+def denied_rules(cfg: dict) -> list[str]:
+    return list(dict.fromkeys([*(f"Bash({c}:*)" for c in DENIED), *map(str, cfg.get("denied_tools") or [])]))
+
+
+def bash_mode(cfg: dict, worktree: bool | None = None) -> tuple[str, bool]:
+    """(what a step may run, whether the user said so). `bash` empty is undecided: a run in a checkout of
+    its own keeps what `worktree_bash` gave before `bash` existed, any other runs the generated rules."""
+    mode = str(cfg.get("bash") or "")
+    if mode:
+        return mode, True
+    on = cfg["worktree"] if worktree is None else worktree
+    if on:
+        return ("open" if cfg["worktree_bash"] else "off"), True
+    return "off", False
+
+
+def remember_bash(project: Project, mode: str) -> str | None:
+    """Write `[run].bash = mode` into rite.toml and commit that file alone; the commit's short SHA, or
+    None outside git."""
+    path = project.root / "rite.toml"
+    text = path.read_text(encoding="utf-8")
+    line = f'bash = "{mode}"'
+    section = re.search(r"(?m)^\[run\][^\n]*\n", text)
+    if section:
+        start = section.end()
+        nxt = re.search(r"(?m)^\[", text[start:])
+        body = text[start:start + nxt.start()] if nxt else text[start:]
+        if re.search(r"(?m)^bash\s*=", body):
+            body = re.sub(r"(?m)^bash\s*=.*$", line, body, count=1)
+        else:
+            body = line + "\n" + body
+        text = text[:start] + body + (text[start + nxt.start():] if nxt else "")
+    else:
+        text = text.rstrip("\n") + f"\n\n[run]\n{line}\n"
+    path.write_text(text, encoding="utf-8")
+    if not gitutil.is_repo(project.root):
+        return None
+    sha = gitutil.commit_paths(project.root, [path], f"chore(rite): run bash = {mode}")
+    return sha
+
+
+def sandbox_problem() -> str | None:
+    """Why Claude Code's sandbox cannot run here, or None. Without it a sandboxed step would run
+    unconfined (or, with failIfUnavailable, not at all): the run stops before its first step instead."""
+    if os.name == "nt":
+        return "Claude Code's sandbox does not run on Windows: choose [run].bash = \"open\" or \"off\""
+    if sys.platform == "darwin":
+        return None  # Seatbelt, built in
+    missing = [tool for tool in ("bwrap", "socat") if not shutil.which(tool)]
+    if missing:
+        return (f"Claude Code's sandbox needs {' and '.join(missing)} on Linux (packages bubblewrap, socat); "
+                "install them, or choose [run].bash = \"open\"")
+    # the sandbox nests a user namespace inside bubblewrap's; an AppArmor profile that denies capabilities
+    # inside bwrap (bwrap-userns-restrict) leaves every command failing with a seccomp error
+    nested = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-user"]
+    try:
+        proc = subprocess.run([*nested, *nested, "true"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"bubblewrap could not run ({exc}): choose [run].bash = \"open\""
+    if proc.returncode != 0:
+        return ("this machine does not allow a user namespace inside another (an AppArmor profile such as "
+                "bwrap-userns-restrict, or a container), which Claude Code's sandbox needs: every command "
+                f"would fail ({proc.stderr.strip().splitlines()[-1][:120] if proc.stderr.strip() else 'no detail'}). "
+                "Choose [run].bash = \"open\", or allow nested namespaces for bwrap")
+    return None
+
+
+def _home_path(value: str, root: Path) -> str:
+    path = Path(os.path.expandvars(value)).expanduser()
+    return str(path if path.is_absolute() else (root / path).resolve())
+
+
+def sandbox_settings(project: Project, cfg: dict) -> dict:
+    """Claude Code's sandbox for a step: Bash writes only to the run's checkouts, their git folders (a
+    commit in a worktree writes to the main repository's objects) and what the project declares; reads
+    no credentials; reaches no network but the domains it lists."""
+    from . import guard as guardmod
+    write: list[str] = []
+    for root in _repos(project):
+        write.append(str(root))
+        common = gitutil.run(root, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False).strip()
+        if common:
+            write.append(common)
+    write += [_home_path(v, project.root) for v in cfg.get("sandbox_write") or []]
+    deny_read = [str(Path.home() / d) for d in (".ssh", ".aws", ".gnupg", ".config/gh", ".netrc", ".git-credentials")]
+    deny_read += [str(p) for p in guardmod.protected_paths(project.cfg)]
+    sandbox = {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
+               "failIfUnavailable": True,
+               "filesystem": {"allowWrite": list(dict.fromkeys(write)), "denyRead": list(dict.fromkeys(deny_read))},
+               "network": {"allowedDomains": [str(d) for d in cfg.get("sandbox_network") or []]}}
+    if cfg.get("sandbox_sockets"):
+        sandbox["network"]["allowUnixSockets"] = [_home_path(v, project.root) for v in cfg["sandbox_sockets"]]
+    return {"sandbox": sandbox}
+
+
+def run_roots(project: Project, cfg: dict) -> list[str]:
+    """Where a step of the run may delete or overwrite (the Bash guard reads them): the checkouts and
+    what the project declares writable."""
+    return list(dict.fromkeys([*(str(r) for r in _repos(project)),
+                               *(_home_path(v, project.root) for v in cfg.get("sandbox_write") or [])]))
+
+
 def command_line(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None) -> list[str]:
     # stream-json prints each message as it happens (and needs --verbose); json only the result, at the end
     cmd = [str(cfg["claude"]), "-p", step.get("full_prompt") or step["prompt"],
@@ -489,16 +599,17 @@ def command_line(project: Project, step: dict, cfg: dict, cycle: Cycle | None = 
         cmd.append("--dangerously-skip-permissions")
     else:
         cmd += ["--permission-mode", str(cfg["permission_mode"])]
+        full = cfg.get("in_worktree") and cfg.get("bash_mode", bash_mode(cfg)[0]) in ("sandbox", "open")
         allowed = [*(allow_list(project, cycle) if cfg["auto_allow"] else []), *map(str, cfg["allowed_tools"]),
                    # in a checkout of its own, workers and reviewers run what nobody listed beforehand
-                   *(["Bash"] if cfg.get("in_worktree") and cfg["worktree_bash"] else [])]
+                   *(["Bash"] if full else [])]
         if allowed:
             cmd += ["--allowedTools", *dict.fromkeys(allowed)]
+        cmd += ["--disallowedTools", *denied_rules(cfg)]
     if float(cfg["step_budget_usd"]) > 0:
         cmd += ["--max-budget-usd", str(cfg["step_budget_usd"])]
-    if cfg["sandbox"]:  # Bash confined by the OS: writes to the working folder, no network of its own
-        cmd += ["--settings", json.dumps({"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True,
-                                                      "allowUnsandboxedCommands": False}})]
+    if cfg["sandbox"] or cfg.get("bash_mode") == "sandbox":  # Bash confined by the OS
+        cmd += ["--settings", json.dumps(sandbox_settings(project, cfg))]
     return [*cmd, *map(str, cfg["claude_args"])]
 
 
@@ -530,17 +641,23 @@ def _denied(out: dict) -> list[str]:
 
 
 SECRET = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACCESS_KEY")
+AGENTS = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_ASKPASS", "SSH_ASKPASS", "GPG_AGENT_INFO")  # keys a push could use
 OWN = ("ANTHROPIC_", "CLAUDE_", "AWS_BEDROCK", "GOOGLE_APPLICATION", "VERTEX")  # what the session signs in with
 
 
 def step_env(cfg: dict) -> dict:
     """The environment of a step: the user's, less what looks like a secret the step has no use for.
     A step runs commands nobody reads first; a token it never sees is one it cannot leak."""
+    # git reaches no remote from a step (push, fetch, clone fail in git itself); local paths still work
+    no_net = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "protocol.allow", "GIT_CONFIG_VALUE_0": "never",
+              "GIT_CONFIG_KEY_1": "protocol.file.allow", "GIT_CONFIG_VALUE_1": "always", "GIT_TERMINAL_PROMPT": "0"}
     if not cfg["env_strip"]:
-        return dict(os.environ)
+        return {**os.environ, **no_net}
     keep = {str(k) for k in cfg["env_keep"]}
-    return {k: v for k, v in os.environ.items()
-            if k in keep or k.startswith(OWN) or not any(word in k.upper() for word in SECRET)}
+    return {**{k: v for k, v in os.environ.items()
+               if k in keep or k.startswith(OWN) or (not any(word in k.upper() for word in SECRET)
+                                                    and k not in AGENTS and not k.startswith("GIT_CONFIG"))},
+            **no_net}
 
 
 def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None, run_id: str = "-",
@@ -550,7 +667,8 @@ def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None
     session and whatever it started are killed."""
     cmd = command_line(project, step, cfg, cycle)
     started = time.monotonic()
-    env = {**step_env(cfg), "RITE_RUN": "1", "RITE_RUN_ID": run_id, "RITE_HOME": str(ops.PLUGIN_ROOT)}
+    env = {**step_env(cfg), "RITE_RUN": "1", "RITE_RUN_ID": run_id, "RITE_HOME": str(ops.PLUGIN_ROOT),
+           "RITE_RUN_ROOTS": json.dumps(run_roots(project, cfg))}
     # A session with no terminal waits a few minutes for subagents started in the background, then
     # kills them: a wave of reviewers that build and test never reports. In the foreground they are
     # awaited like any tool call. A value already in the environment stands.
@@ -621,7 +739,20 @@ def _generator_check(root: Path, command: str) -> str | None:
     return f"`{command}` exited {proc.returncode}" + (f": {said[-1][:200]}" if said else "")
 
 
-def audit(project: Project, before: dict[Path, str | None], notes: list[str] | None = None) -> list[str]:
+BACKUP_REFS = "refs/rite/before"
+
+
+def prune_backups(project: Project, keep_runs: list[str]) -> None:
+    """Drop the HEAD-before refs of runs older than the last few (`keep_runs`)."""
+    for root in _repos(project):
+        refs = gitutil.run(root, "for-each-ref", "--format=%(refname)", BACKUP_REFS, check=False).split()
+        for ref in refs:
+            if ref.split("/")[3:4] and ref.split("/")[3] not in keep_runs:
+                gitutil.run(root, "update-ref", "-d", ref, check=False)
+
+
+def audit(project: Project, before: dict[Path, str | None], notes: list[str] | None = None,
+          backup: str | None = None) -> list[str]:
     """What a step must not leave: uncommitted files, a read-only path changed in its commits, or a
     generated path that is not its generator's output. The hook sees Edit and Write only; a path
     written from the shell is caught here, after the fact.
@@ -641,7 +772,9 @@ def audit(project: Project, before: dict[Path, str | None], notes: list[str] | N
         if not old or not new or old == new:
             continue
         if not gitutil.is_ancestor(root, old, new):
-            problems.append(f"{name}: history was rewritten (HEAD {old[:7]} is not an ancestor of {new[:7]})")
+            problems.append(f"{name}: history was rewritten (HEAD {old[:7]} is not an ancestor of {new[:7]})"
+                            + (f"; the HEAD before the step is {backup}: `git -C {root} reset --keep {backup}` "
+                               "takes the branch back" if backup else ""))
             continue
         generated: dict[tuple, list[str]] = {}  # (pattern, generator, check) -> paths
         for rel in gitutil.run(root, "diff", "--name-only", old, new).splitlines():
@@ -953,7 +1086,20 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
         progress=None, **overrides) -> dict:
     use_worktree = overrides.pop("worktree", None)
     cfg = settings(project, **overrides)
+    mode, decided = bash_mode(cfg, use_worktree)
+    if mode in ("sandbox", "open"):
+        if use_worktree is False:
+            raise RiteError(f"[run].bash = {mode!r} gives every Bash command, in a checkout of the run's own only: "
+                            "drop --no-worktree, or run with --bash off")
+        use_worktree = True
+    cfg["bash_mode"], cfg["bash_decided"] = mode, decided
+    problem = sandbox_problem() if mode == "sandbox" or cfg["sandbox"] else None
     home, shown = project, None  # where the user is; the run may work elsewhere
+    if problem and not dry_run:
+        return {"cycle": cycle.name, "dry_run": False, "steps": [], "cost_usd": 0.0, "ok": False,
+                "stop": _stop("sandbox", problem), "open_decisions": [d["id"] for d in decisions.open_of(cycle)],
+                "look_at": [], "dropped": [], "worktree": None, "bash": mode, "sandbox_problem": problem,
+                "journal": str(journal_path(project, cycle)), "run": None, "notify_error": None}
     if cfg["worktree"] if use_worktree is None else use_worktree:
         if dry_run:
             shown = {"branch": branch_name(cycle), "path": str(worktree_path(project, cycle))}
@@ -971,8 +1117,9 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
         return {"cycle": cycle.name, "dry_run": True, "next": step, "steps": [], "cost_usd": 0.0,
                 "stop": _stop("dry-run", "nothing was run"), "worktree": shown,
                 "estimate": estimate(cycle, past, only_phase),
-                "limits": {k: cfg[k] for k in ("max_steps", "budget_usd", "step_budget_usd", "max_fix_rounds",
-                                               "phase_gate", "step_timeout_s")},
+                "limits": {**{k: cfg[k] for k in ("max_steps", "budget_usd", "step_budget_usd", "max_fix_rounds",
+                                                  "phase_gate", "step_timeout_s")},
+                           "bash": mode if decided else "", "sandbox_problem": sandbox_problem()},
                 "command": command_line(project, step, cfg, cycle) if step["kind"] == "step" else None}
     run_id = uuid.uuid4().hex[:8]
     version = claude_version(cfg)
@@ -990,11 +1137,14 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
     with run_lock(project, cycle):
         _log(project, cycle, run_id, "start", phase=only_phase, gate=cfg["phase_gate"],
              acked=sorted(acked), pid=os.getpid(), claude_version=version, version_warning=warning,
+             bash=mode, sandbox=bool(cfg["sandbox"] or mode == "sandbox"), denied_tools=denied_rules(cfg),
              limits={k: cfg[k] for k in ("max_steps", "budget_usd", "phase_budget_usd", "step_budget_usd",
                                          "step_timeout_s", "max_fix_rounds")},
              # where it works: a reader in another process has neither this checkout nor RITE_REPOS
              root=str(project.root), repos={display(project.root, r) or ".": str(r) for r in _repos(project)},
              worktree={"path": str(project.root), "branch": branch_name(cycle)} if cfg.get("in_worktree") else None)
+        starts = [e.get("run") for e in [*past, {"run": run_id, "event": "start"}] if e.get("event") == "start"]
+        prune_backups(project, [str(r) for r in starts[-5:]])
         while True:
             cycle = reload()
             for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"]), int(cfg["max_minor_rounds"])):
@@ -1035,6 +1185,10 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
             done_before = {i.id for i in cycle.items if i.status == "done"}
             fixes_before = {f.id for f in cycle.fixes}
             load_before = {k: v["open"] for k, v in selection.fix_load(cycle).items()}
+            backup = f"{BACKUP_REFS}/{run_id}/{len(steps) + 1:02d}"
+            for root, head in heads.items():  # HEAD before the step, kept where a rewrite cannot reach it
+                if head:
+                    gitutil.run(root, "update-ref", backup, head, check=False)
             _log(project, cycle, run_id, "step-start", n=len(steps) + 1,
                  **{k: step[k] for k in ("command", "args", "phase", "why")}, prompt=label,
                  model=step_model(step, cfg, cycle),
@@ -1045,7 +1199,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
             cycle = reload()
             findings = [str(f) for f in checkmod.run(project, [cycle], quick=True) if f.level == "error"]
             generated: list[str] = []
-            problems = audit(project, heads, generated)
+            problems = audit(project, heads, generated, backup=backup)
             record = {"n": len(steps) + 1, **{k: step[k] for k in ("command", "args", "phase", "why")},
                       "prompt": label,
                       **outcome, "changed": fingerprint(project, cycle) != before_print,

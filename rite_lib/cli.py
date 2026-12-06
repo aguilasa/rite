@@ -521,10 +521,45 @@ def cmd_run(project: Project, args) -> int:
         _emit(args, data, f"landed {data['landed']} commit(s) of {data['branch']}" if data["landed"]
               else f"{data['branch']} has nothing this branch lacks")
         return EXIT_OK
+    bash = args.bash
+    if bash is None and not args.dry_run and _interactive():
+        bash = _ask_bash(project, args)
+    if args.remember:
+        if not bash:
+            raise RiteError("--remember writes the --bash given: name one")
+        runmod.remember_bash(project, bash)
     result = runmod.run(project, cycle, only_phase=args.phase, dry_run=args.dry_run, max_steps=args.max_steps,
-                        phase_gate=args.gate, budget_usd=args.budget, worktree=args.worktree)
+                        phase_gate=args.gate, budget_usd=args.budget, worktree=args.worktree, bash=bash)
     _emit(args, result, runmod.render(result))
     return EXIT_OK if result["stop"]["reason"] in runmod.CLEAN_STOPS else EXIT_FAIL
+
+
+def _interactive() -> bool:
+    return sys.stdin.isatty() and sys.stderr.isatty()
+
+
+def _ask_bash(project: Project, args) -> str | None:
+    """Ask, once, what the steps may run, when rite.toml does not say and a person is at the terminal."""
+    from . import run as runmod
+    cfg = runmod.settings(project)
+    if runmod.bash_mode(cfg, args.worktree)[1]:
+        return None
+    problem = runmod.sandbox_problem()
+    say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731
+    say("rite run: each step is a session nobody watches. What may it run?")
+    say("  1) sandbox — any command, in a checkout of its own, confined by the OS sandbox: writes only there, "
+        "no network" + (f"  [unavailable here: {problem}]" if problem else "  (recommended)"))
+    say("  2) open    — any command, in a checkout of its own, without the sandbox; pushes, resets and "
+        "deletions outside the checkout are still refused" + ("  (recommended here)" if problem else ""))
+    say("  3) off     — only the commands the repository declares: safest, reviews see less")
+    default = "2" if problem else "1"
+    choice = input(f"choice [{default}]: ").strip() or default
+    bash = {"1": "sandbox", "2": "open", "3": "off"}.get(choice, choice)
+    if bash not in ("sandbox", "open", "off"):
+        raise RiteError(f"{choice!r} is not one of 1, 2, 3")
+    if input("remember it for this project (rite.toml)? [y/N]: ").strip().lower() in ("y", "yes", "s", "sim"):
+        args.remember = True
+    return bash
 
 
 def cmd_risk(project: Project, args) -> int:
@@ -1130,6 +1165,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--budget", type=float, help="override [run].budget_usd")
     s.add_argument("--worktree", action=argparse.BooleanOptionalAction, default=None,
                    help="run in a checkout of its own on the branch rite/run-<cycle> (override [run].worktree)")
+    s.add_argument("--bash", choices=("sandbox", "open", "off"),
+                   help="what a step may run (override [run].bash): sandbox — every command, in a checkout of its "
+                        "own, confined by the OS sandbox; open — the same without the sandbox; off — the rules "
+                        "`rite permissions` lists")
+    s.add_argument("--remember", action="store_true", help="with --bash: write it to rite.toml and commit it")
     s.add_argument("--note", metavar="TEXT", help="record a line in the run's journal instead of running")
     s.add_argument("--kind", default="note", help="with --note: its kind (`dropped` for a finding left out)")
     s.add_argument("--item", help="with --note: the item it is about")
