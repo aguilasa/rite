@@ -111,6 +111,13 @@ All notable changes to this project are documented here. Versions follow [SemVer
   announced themselves is found by its process, and any command line containing `bin/rite.py serve`
   counted — the shell running `nohup … rite.py serve --restart &` included. Only a process whose
   program is the launcher, or the interpreter running it, is a board.
+- **A fix repaired in Rite's own documents closes on their commit**: in a split layout a fix inherits
+  its task's repository, and one that only corrects the plan or a script of the cycle was refused at
+  `finish --sha` ("not a commit in gt3") and had to close with `--no-repo`. A commit found in the
+  documents' repository instead is accepted and the fix's `repo` becomes `.`, said in its log.
+- **`rite reproduce` runs a wait on a decision where `rite.toml` is**: a blocked fix's
+  `decision check` ran in the fix's repository, found no `rite.toml` and exited 3 whether or not the
+  user had answered.
 - **`rite run` stops at a decision a blocked fix waits on**: a fix a step blocked with
   `rite decision check DEC-…` as its exit test, on a decision asked without `--item`, was taken for
   a fix waiting on the environment, and a session was started to re-run a test that fails until the

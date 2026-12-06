@@ -692,6 +692,9 @@ def _undecidable(runs: list[dict]) -> dict:
                                                   for r in runs)}
 
 
+_DECISION_CHECK = re.compile(r"\bdecision\s+check\s+\S+")
+
+
 def reproduce(project: Project, *, fix_id: str | None, cycle_name: str | None, all_open: bool = False,
               tail: int = 20, scratch: bool = False, timeout: float | None = None,
               progress: Callable[[int, int, dict], None] | None = None) -> dict:
@@ -749,7 +752,9 @@ def reproduce(project: Project, *, fix_id: str | None, cycle_name: str | None, a
                     "id": fix.id, "path": display(project.root, fix.path), "runnable": False,
                     "source": None, "heading": None, "why": "blocked", "blocked": True,
                     "unblocked_by": command or None,
-                    "unblock": run(command, project.work_dir(fix)) if command else None,
+                    # a wait on a decision asks Rite's own state: it runs where rite.toml is
+                    "unblock": run(command, project.root if _DECISION_CHECK.search(command)
+                                   else project.work_dir(fix)) if command else None,
                     "resources": fix.fields.get("resources") or [],
                     "recorded": [], "commands": [], "held_bytes": 0, "over_limit": False,
                     "missing_path": [], "timed_out": False, "cannot_decide": False,

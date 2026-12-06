@@ -108,6 +108,37 @@ class SplitTest(SplitCase):
         self.assertTrue(self.log(self.docs)[0].startswith("chore(rite):"))
         self.assertEqual(self.log(self.code), before)
 
+    def test_a_fix_repaired_in_the_documents_closes_on_their_commit(self):
+        self.new_cycle()
+        fix = self.js("new-fix", "--cycle", "demo", "--origin", "DEMO-TASK-01", "--title", "plan count",
+                      "--severity", "low")
+        path = self.docs / fix["path"]
+        self.assertEqual(fields(path)["repo"], "code")
+        sha = self.commit("docs/plans/plan-name.md", PLAN + "\nfixed\n", "docs: fix the count", repo=self.docs)
+        closed = self.js("finish", fix["id"], "--cycle", "demo", "--sha", sha)
+        self.assertEqual(closed["closed"]["done_commit"], sha)
+        self.assertEqual((fields(path)["repo"], fields(path)["status"]), (".", "done"))
+        self.assertIn("not in code", path.read_text())
+        self.assertEqual([e for e in self.findings("error") if "done_commit" in e], [])
+        code, _, err = self.rite("finish", "DEMO-TASK-01", "--cycle", "demo", "--sha", "0000000")
+        self.assertEqual(code, 1)  # a commit in neither repository is still refused
+        self.assertIn("is not a commit in code", err)
+
+    def test_reproduce_runs_a_wait_on_a_decision_where_rite_toml_is(self):
+        self.new_cycle()
+        fix = self.js("new-fix", "--cycle", "demo", "--origin", "DEMO-TASK-01", "--title", "waits",
+                      "--severity", "low")
+        asked = self.js("decision", "new", "--cycle", "demo", "--kind", "scope", "--question", "Widen?",
+                        "--option", "Yes", "--option", "No")["id"]
+        self.js("mark", fix["id"], "blocked", "--cycle", "demo", "--reason", "waits",
+                "--unblocked-by", f"{sys.executable} {ROOT / 'bin/rite.py'} decision check {asked} --cycle demo")
+        def unblock():
+            [r] = self.js("reproduce", "--all", "--cycle", "demo")["fixes"]
+            return r["unblock"]["exit_code"]
+        self.assertNotEqual(unblock(), 0)
+        self.js("decision", "answer", asked, "--cycle", "demo", "--answer", "Yes")
+        self.assertEqual(unblock(), 0)
+
     def test_new_items_record_their_repository(self):
         self.new_cycle()
         self.assertEqual(fields(self.task_file(1))["repo"], "code")

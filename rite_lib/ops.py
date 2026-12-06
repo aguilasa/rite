@@ -457,6 +457,13 @@ def close(project: Project, cycle: Cycle, item: Item, *, sha: str | None = None,
         raise RiteError("close needs git: done_on and the file list come from the work commit")
     where = f" in {project.repo_of(item)}" if project.repo_of(item) else ""
     full = gitutil.resolve(root, sha)
+    moved = None
+    if not full and sha != "HEAD" and root != project.root and gitutil.is_repo(project.root):
+        # a fix of a task whose work lives in another repository, repaired in Rite's own documents (a
+        # plan, a note, a script of the cycle): its work commit is here, and so is the item now
+        full = gitutil.resolve(project.root, sha)
+        if full:
+            moved, root, where = project.repo_of(item), project.root, ""
     if not full:
         raise RiteError(f"{sha!r} is not a commit{where}")
     subj = gitutil.subject(root, full)
@@ -466,6 +473,8 @@ def close(project: Project, cycle: Cycle, item: Item, *, sha: str | None = None,
     date = gitutil.commit_date(root, full)
     files = gitutil.changed_files(root, full)
     updates = {"status": "done", "done_on": date, "done_commit": short}
+    if moved:
+        updates["repo"] = "."
     # the work commit ends the work: in a batch the `finish` calls come later, one after another
     at = gitutil.commit_time(root, full)
     if item.fields.get("active_since") and (_seconds(item.fields["active_since"], at) or 0) <= 0:
@@ -476,6 +485,8 @@ def close(project: Project, cycle: Cycle, item: Item, *, sha: str | None = None,
     label = project.repo_label(item)
     git_c = f"git -C {label}" if label else "git"
     log = [f"- **Closed** — commit `{short}`{where} ({date}): {subj}",
+           *([f"  - **Repository** — the work commit is in this repository, not in {moved}: `repo` is now `.`"]
+             if moved else []),
            f"  - Files (`{git_c} show --name-status {short}`):"]
     log += [f"    - `{st} {p}`" for st, p in files] or ["    - *(none)*"]
     declared = _declared_files(item)
