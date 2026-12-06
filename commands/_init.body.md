@@ -34,7 +34,9 @@ history or its links. This command writes `rite.toml` and a short block in `CLAU
    - **Gates**: the project's own test/lint/build commands **as documented** in README, `CLAUDE.md` or
      CI config. Never invent one.
 3. **Ask** only what detection left open: which layout to use, which paths are read-only, which gates
-   every item must pass, docs language when mixed.
+   every item must pass, docs language when mixed — and what a step of `rite run` may run
+   (`[run].bash`: `sandbox` recommended, `open`, `off`, as `/rite:run` asks it; `rite run --bash
+   sandbox --dry-run --json` gives `limits.sandbox_problem` when the sandbox cannot run here).
 4. **Write `rite.toml`** from `${CLAUDE_PLUGIN_ROOT}/templates/rite.toml`, keeping only the keys that
    differ from the defaults plus `[project].name` and a commented `# session_language = ""`, with a first comment line pointing at the plugin's
    `docs/CONFIG.md`. Map an existing backlog's names in `[paths]`, `[naming]` and `[sections]` instead

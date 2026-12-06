@@ -1321,6 +1321,7 @@ ADVICE = {
     "audit": "look at what the step left (`git status`, `git log`) before running again",
     "max-steps": "run again to go on, or raise [run].max_steps",
     "budget": "run again with a higher --budget to go on",
+    "sandbox": "the OS sandbox cannot run here: install or allow what the detail names, or run with --bash open (or off)",
     "anomaly": "look at what the costly step did (`rite run {cycle} --log --tail 5`) before more is spent",
 }
 

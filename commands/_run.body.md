@@ -17,6 +17,14 @@ and never repair what a run left wrong unless the user asks.
 2. `rite run <c> [flags] --dry-run --json`. `next.kind` is `stop` → go to step 5 with that stop,
    starting nothing. Otherwise say in one line what starts (`next.prompt`, `next.why`) and the limits
    in force (`limits`: steps, budget — "no budget limit" when it is 0).
+   `limits.bash` empty → the user has not said what a step may run: ask before starting, one
+   AskUserQuestion call with two questions. **What may a step run?** — `sandbox` (any command, in a
+   checkout of its own, confined by the OS sandbox: writes only there, no network), `open` (the same
+   without the sandbox; pushes, resets and deletions outside the checkout still refused), `off` (only
+   the commands the repository declares: safest, reviews see less). Recommend `sandbox`; when
+   `limits.sandbox_problem` is set, put it in that option's description and recommend `open`.
+   **For how long?** — this run only, or always in this project. Add `--bash <mode>` to the flags,
+   and `--remember` for always.
 3. Start `rite run <c> [flags] --json` with Bash **in the background** and end the turn's work there:
    no polling, no `sleep`. Each step is a paid session; the user may ask how it goes at any time —
    answer from `rite run <c> --log --tail 10 --json`, starting nothing.
@@ -35,6 +43,7 @@ and never repair what a run left wrong unless the user asks.
      (`phase-<stop.phase>-review.md` in the cycle's folder), then report. The next phase starts when the user
      runs `/rite:run` again — never on your own.
    - `done` → report; `next:` is `/rite:close-cycle`, which is the user's to run.
+   - `sandbox` → the OS sandbox cannot run here: give `stop.detail` and ask again with `open` or `off`.
    - anything else (`no-progress`, `step-failed`, `timeout`, `check`, `audit`, `blocked`,
      `max-steps`, `budget`) → `rite run <c> --log --tail 20 --json`, say which step stopped it and
      the shortest line that shows why, and what would let it go on. Start nothing.

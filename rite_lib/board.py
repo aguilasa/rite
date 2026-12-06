@@ -291,6 +291,7 @@ class Board:
         if brief:
             return out
         out |= {"limits": start.get("limits") or {}, "gate": start.get("gate"), "pid": start.get("pid"),
+                "bash": start.get("bash"), "sandbox": start.get("sandbox"),
                 "worktree": start.get("worktree"), "repos": start.get("repos") or {}, "events": events, "now": ops.now(),
                 "advice": runmod.advice(stop, cycle.name) if stop else "",
                 "previous": [_run_summary(r) for r in reversed(runs[:-1])][:20]}

@@ -96,6 +96,8 @@
             <span v-if="cycle.run.phase"> · phase {{ cycle.run.phase }} only</span>
             <span v-if="cycle.run.gate"> · gate: {{ cycle.run.gate }}</span>
             <span v-if="cycle.run.running && cycle.run.pid"> · pid {{ cycle.run.pid }}</span>
+            <span v-if="cycle.run.bash" class="badge ms-1" :class="cycle.run.bash === 'open' ? 'text-bg-warning' : 'text-bg-secondary'"
+                  :title="{sandbox: 'every Bash command, confined by the OS sandbox', open: 'every Bash command, no sandbox', off: 'only the commands the repository declares'}[cycle.run.bash]">Bash: {{ cycle.run.bash }}</span>
           </small>
           <button v-if="notify === 'default'" class="btn btn-sm btn-outline-secondary py-0 ms-auto" @click="askNotify" title="A browser notification when this run stops or asks something">notify me</button>
           <small v-if="cycle.run.worktree" class="text-secondary" :class="{ 'ms-auto': notify !== 'default' }">
