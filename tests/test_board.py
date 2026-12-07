@@ -301,6 +301,10 @@ class BoardTest(unittest.TestCase):
         from fixtures import rite
         code, out, err = rite(inside.root, "begin", "task", "--id", "ALP-TASK-01", "--cycle", "alpha")
         self.assertEqual(code, 0, err + out)
+        # started, not committed yet: the run's branch is not ahead, its checkout is the newer one (#34)
+        got = self.get(f"/api/cycle?folder={folder}")
+        self.assertEqual((got["viewing"]["ahead"], got["tasks"][0]["status"]), (0, "in-progress"))
+        self.assertGreater(got["viewing"]["uncommitted"], 0)
         subprocess.run(["git", "-C", str(inside.root), "commit", "-q", "-am", "chore: begin"], check=True)
         self.assertIn("docs/rite/cycles/alpha", q.get(timeout=5)["folders"])  # the watcher follows that checkout
         got = self.get(f"/api/cycle?folder={folder}")
@@ -308,6 +312,32 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(got["tasks"][0]["status"], "in-progress")
         self.assertEqual(home.resolve_cycle("alpha").tasks[0].status, "pending")  # here nothing moved
         self.assertEqual(self.get(f"/api/item?folder={folder}&id=ALP-TASK-01")["status"], "in-progress")
+
+    def test_a_fix_a_run_started_shows_before_its_commit(self):
+        from fixtures import rite
+        from rite_lib import run as runmod
+        cache = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.root.parent / f"{self.root.name}-cache")})
+        cache.start()
+        self.addCleanup(cache.stop)
+        self.addCleanup(lambda: shutil.rmtree(os.environ["XDG_CACHE_HOME"], ignore_errors=True))
+        code, out, err = rite(self.root, "new-fix", "--cycle", "alpha", "--origin", "ALP-TASK-01", "--title", "x",
+                              "--severity", "low", "--json")
+        self.assertEqual(code, 0, err + out)
+        fix = json.loads(out)["id"]
+        self.fx.git("add", "-A")
+        self.fx.git("commit", "-q", "-m", "chore: a fix")
+        home = self.board.project()
+        cycle = home.resolve_cycle("alpha")
+        inside, _ = runmod.prepare_worktree(home, cycle)
+        runmod._log(home, cycle, "r1", "start", root=str(inside.root),
+                    worktree={"path": str(inside.root), "branch": runmod.branch_name(cycle)})
+        folder = "docs%2Frite%2Fcycles%2Falpha"
+        self.assertIsNone(self.get(f"/api/cycle?folder={folder}")["viewing"])  # clean there, nothing ahead
+        code, out, err = rite(inside.root, "begin", "fix", "--id", fix, "--cycle", "alpha")
+        self.assertEqual(code, 0, err + out)
+        got = self.get(f"/api/cycle?folder={folder}")
+        self.assertEqual((got["viewing"]["ahead"], [f["status"] for f in got["fixes"] if f["id"] == fix]),
+                         (0, ["in-progress"]))
 
     def test_every_view_mounts_in_a_browser(self):
         """The page itself, in a real browser: needs Chrome and the CDN, so it runs only when asked."""

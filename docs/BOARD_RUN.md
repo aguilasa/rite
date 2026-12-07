@@ -102,7 +102,8 @@ Baixo risco: só eventos novos no diário e mais campos no painel.
 - **Previsão**: custo estimado do que falta (`run.estimate`, já existe) ao lado do gasto real.
 - **Rodada em worktree**: enquanto não houver `--land`, o estado dos itens no checkout principal está
   atrasado. O board lê o ciclo do worktree indicado no `start` e avisa "mostrando o ramo da rodada,
-  N commits ainda não trazidos".
+  N commits ainda não trazidos" — também quando o ramo não está à frente mas a pasta do ciclo ali tem
+  mudança sem commit (um passo que iniciou uma tarefa ou fix), avisando que o `--land` não traz isso.
 - **Aviso no navegador**: título da aba muda e notificação do navegador (com permissão) quando a
   rodada para ou entra decisão na fila.
 

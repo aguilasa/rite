@@ -303,7 +303,9 @@ for time, and the board shows how long it has run.
 Around the step: the phase's rail (execute → review → fix → phase review, with where the run is),
 what the steps left would cost by this repository's own history, and — once stopped — the step a new
 start would run. A run in a checkout of its own (`--worktree`) is shown from there until it lands,
-with a line saying so: this checkout's items do not move before `--land`. The tab's title carries
+with a line saying so: this checkout's items do not move before `--land`. It is shown from there as
+well while the cycle's files there have changes not committed yet — a task or fix a step started —,
+which a `--land` would not bring. The tab's title carries
 the run's state (▶ running, ■ stopped on a problem, ❓ a decision waits), and `notify me` asks the
 browser for a notification when the run stops or queues a question.
 

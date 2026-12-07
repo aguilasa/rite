@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, ops, phase, render_md
+from . import config, gitutil, ops, phase, render_md
 from .config import OPEN_FIX_STATUSES
 from .model import Cycle, Project, RiteError, display
 
@@ -178,11 +178,17 @@ class Board:
             return project, cycle, None
         try:
             info = runmod.worktree_info(project, cycle)
-            if not info or not info.get("ahead"):
+            if not info:
                 return project, cycle, None
             inside = Project(config.load(root))
-            return inside, inside.resolve_cycle(cycle.name), {"branch": info["branch"], "ahead": info["ahead"],
-                                                               "land": info["land"], "path": str(root)}
+            there = inside.resolve_cycle(cycle.name)
+            # a step that started an item has not committed yet: its state is on disk there only
+            dirty = gitutil.run(root, "status", "--porcelain", "--",
+                                there.path.relative_to(root).as_posix()).splitlines()
+            if not info.get("ahead") and not dirty:
+                return project, cycle, None
+            return inside, there, {"branch": info["branch"], "ahead": info["ahead"], "uncommitted": len(dirty),
+                                   "land": info["land"], "path": str(root)}
         except Exception:  # noqa: BLE001 — a checkout half gone: show this one
             return project, cycle, None
 

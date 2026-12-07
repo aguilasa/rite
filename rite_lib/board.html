@@ -83,7 +83,7 @@
       </h1>
       <p class="text-secondary"><small>{{ cycle.folder }}</small></p>
       <div v-if="cycle.viewing" class="alert alert-secondary py-2 small">
-        Showing the run's branch <code>{{ cycle.viewing.branch }}</code>: {{ cycle.viewing.ahead }} commit(s) not here yet — <code>{{ cycle.viewing.land }}</code> brings them.
+        Showing the run's {{ cycle.viewing.ahead ? 'branch' : 'checkout' }} <code>{{ cycle.viewing.branch }}</code><template v-if="cycle.viewing.ahead">: {{ cycle.viewing.ahead }} commit(s) not here yet — <code>{{ cycle.viewing.land }}</code> brings them</template><template v-if="cycle.viewing.uncommitted">{{ cycle.viewing.ahead ? ';' : ':' }} {{ cycle.viewing.uncommitted }} file(s) of the cycle changed there and not committed yet — <code>--land</code> does not bring them</template>.
       </div>
       <div v-if="cycle.run" class="card mb-3 run-panel" :class="cycle.run.running ? 'border-info' : ''">
         <div class="card-header d-flex flex-wrap align-items-center gap-2 py-2">

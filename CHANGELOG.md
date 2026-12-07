@@ -19,6 +19,10 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ### Fixed
 
+- **The board shows what a run's step started before it commits**: a task or fix started in the
+  run's own checkout kept its old state on the board while the run's branch was not ahead; the board
+  now reads that checkout whenever the cycle's files there are uncommitted, and says that `--land`
+  does not bring them yet (#34).
 - **`rite retro-suggest` finds a pitfall's paths in every repository**: in a split layout, an entry
   whose paths exist only in a `[repos]` repository was proposed for pruning (#32).
 - **`rite check` says where a fix's commands run**: an Evidence or `unblocked_by` path that exists in
