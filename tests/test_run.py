@@ -154,6 +154,40 @@ class RunTest(unittest.TestCase):
         code, out, _ = self.fx.rite("verify", "FIX-ALP-001", "--cycle", "alpha", "--task", "ALP-TASK-01", "--json")
         self.assertEqual((code, json.loads(out)["fixes"][0]["verdict"]), (0, "green"))
 
+    def test_a_verification_that_runs_rite_verify_is_never_run(self):
+        """It ran itself without end, thousands of processes deep (#35)."""
+        self.configure("verify = false\n")
+        self.given(fix_on={"ALP-TASK-01": "low"},
+                   verification='sh "$RITE_HOME/bin/rite" verify --task ALP-TASK-01 --cycle alpha')
+        self.run_cycle()
+        started = time.monotonic()
+        code, out, _ = self.fx.rite("verify", "--cycle", "alpha", "--json")
+        [fix] = json.loads(out)["fixes"]
+        self.assertEqual(fix["verdict"], "undecided")
+        self.assertIn("runs rite verify", fix["why"])
+        self.assertLess(time.monotonic() - started, 30)
+        _, out, _ = self.fx.rite("check", "--cycle", "alpha", "--json")
+        self.assertTrue(any("runs `rite verify`" in f["message"] for f in json.loads(out)["findings"]))
+        _, out, _ = self.fx.rite("reproduce", "FIX-ALP-001", "--cycle", "alpha", "--json")
+        self.assertTrue(json.loads(out)["fixes"][0]["cannot_decide"])
+
+    def test_a_check_run_from_inside_a_block_is_refused(self):
+        with mock.patch.dict(os.environ, {"RITE_IN_BLOCK": "1"}):
+            code, _, err = self.fx.rite("verify", "--cycle", "alpha")
+        self.assertEqual(code, 1)
+        self.assertIn("does not run Rite's checks again", err)
+
+    def test_temp_folders_of_killed_blocks_are_removed_after_a_day(self):
+        import tempfile
+        from rite_lib import compose
+        old = Path(tempfile.mkdtemp(prefix="rite-block-"))
+        new = Path(tempfile.mkdtemp(prefix="rite-block-"))
+        self.addCleanup(lambda: [__import__("shutil").rmtree(d, ignore_errors=True) for d in (old, new)])
+        two_days = time.time() - 2 * 86400
+        os.utime(old, (two_days, two_days))
+        compose._prune_tmp()
+        self.assertEqual((old.exists(), new.exists()), (False, True))
+
     # --- rounds, cost, what a step may see ---------------------------------------------
     def test_a_minor_repair_of_a_repair_is_the_users_to_decide(self):
         self.given(fix_on={"ALP-TASK-01": "low"}, refix=5)
@@ -691,6 +725,33 @@ class RunTest(unittest.TestCase):
         code, _, err = self.fx.rite("check")
         self.assertNotEqual(code, 0)
         self.assertIn("step_timeout_s", err)
+
+    @unittest.skipUnless(os.name == "posix", "signals")
+    def test_a_driver_stopped_by_a_signal_kills_its_step_and_says_so(self):
+        import signal
+        import subprocess
+        from fixtures import ROOT
+        self.given(slow=60)
+        proc = subprocess.Popen([sys.executable, str(ROOT / "bin/rite.py"), "run", "alpha", "--json"],
+                                cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                )
+        for _ in range(100):
+            if self.scenario.exists() and "pid" in json.loads(self.scenario.read_text(encoding="utf-8") or "{}"):
+                break
+            time.sleep(0.1)
+        step = json.loads(self.scenario.read_text(encoding="utf-8"))["pid"]
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=30)
+        self.assertEqual(self.journal("stop")[-1]["reason"], "interrupted")
+        for _ in range(50):
+            try:
+                os.kill(step, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f"the step (pid {step}) outlived the driver")
+        self.assertFalse((self.root / ".git/rite/run-alpha.lock").exists())
 
     def test_a_second_driver_on_the_same_cycle_is_refused(self):
         lock = self.root / ".git/rite/run-alpha.lock"

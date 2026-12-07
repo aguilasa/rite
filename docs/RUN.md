@@ -56,6 +56,7 @@ waits only on you does not hold the next one: what can run, runs.
 | `audit` | the step left uncommitted files, rewrote history, committed a read-only path, or committed a generated path its `check` rejects | 1 |
 | `max-steps`, `budget` | `[run].max_steps`, `[run].budget_usd` or `[run].phase_budget_usd` reached | 1 |
 | `anomaly` | a step cost several times the median of its kind (`[run].anomaly_factor`) | 1 |
+| `interrupted` | the driver got SIGTERM or SIGHUP (its terminal or session ended): the step and the block under way were killed | 1 |
 | `sandbox` | `[run].bash = "sandbox"` and the OS sandbox cannot run on this machine; no step ran | 1 |
 
 After a stop with exit 1, read `rite run <cycle> --log`, repair, and run again: the run resumes from

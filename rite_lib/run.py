@@ -699,6 +699,9 @@ def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None
             reader.start()
             try:
                 proc.wait(timeout=step_timeout(cfg))
+            except Interrupted:
+                compose._kill_tree(proc)
+                raise
             except subprocess.TimeoutExpired:
                 compose._kill_tree(proc)
                 with contextlib.suppress(subprocess.SubprocessError):
@@ -722,6 +725,35 @@ def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None
             "usage": out.get("usage"), "denied": _denied(out),
             "session_id": out.get("session_id") or (watch.state["session_id"] if watch else None),
             "killed": list(watch.killed) if watch else []}
+
+
+class Interrupted(Exception):
+    """The driver got SIGTERM or SIGHUP (its session ended): it stops as from any other cause."""
+
+
+def _on_signals() -> dict:
+    """Turn SIGTERM and SIGHUP into `Interrupted`, so the step and the block under way are killed
+    and the journal gets its `stop`: a driver killed outright left them running (#35)."""
+    import signal
+
+    def handler(signum, _frame):
+        raise Interrupted(signal.Signals(signum).name)
+    saved = {}
+    if threading.current_thread() is not threading.main_thread():
+        return saved
+    for name in ("SIGTERM", "SIGHUP"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            with contextlib.suppress(ValueError, OSError):
+                saved[sig] = signal.signal(sig, handler)
+    return saved
+
+
+def _restore_signals(saved: dict) -> None:
+    import signal
+    for sig, previous in saved.items():
+        with contextlib.suppress(ValueError, OSError):
+            signal.signal(sig, previous)
 
 
 def step_timeout(cfg: dict) -> float | None:
@@ -1141,6 +1173,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
         if e.get("event") == "step" and isinstance(e.get("cost_usd"), (int, float)):
             by_phase[str(e.get("phase"))] = by_phase.get(str(e.get("phase")), 0.0) + float(e["cost_usd"])
     strikes: dict[str, int] = {}  # rounds of fix-all that left a task with as many open fixes as before
+    restore = _on_signals()
     with run_lock(project, cycle):
         _log(project, cycle, run_id, "start", phase=only_phase, gate=cfg["phase_gate"],
              acked=sorted(acked), pid=os.getpid(), claude_version=version, version_warning=warning,
@@ -1152,151 +1185,155 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
              worktree={"path": str(project.root), "branch": branch_name(cycle)} if cfg.get("in_worktree") else None)
         starts = [e.get("run") for e in [*past, {"run": run_id, "event": "start"}] if e.get("event") == "start"]
         prune_backups(project, [str(r) for r in starts[-5:]])
-        while True:
-            cycle = reload()
-            for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"]), int(cfg["max_minor_rounds"])):
-                _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="rounds")
-                say(f"  asked {d['id']}: {d['question']}")
-            cycle = reload()
-            step = next_step(cycle, gate=cfg["phase_gate"], acked=acked, tried=tried, only_phase=only_phase)
-            if cfg["second_review"] and (step["kind"] == "stop" and step["reason"] in ("gate", "done", "phase-done")
-                                         or step.get("command") == "review-phase"):
-                seen = {str(e.get("item")) for e in read_journal(project, cycle)
-                        if e.get("event") == "second-review"}
-                again = second_review(project, cycle, weak_criteria(project, cycle), seen)
-                if again:
-                    step = again
-            if step["kind"] == "stop":
-                stop = step
-                break
-            if len(steps) >= int(cfg["max_steps"]):
-                stop = _stop("max-steps", f"[run].max_steps = {cfg['max_steps']} reached; next was {step['prompt']}")
-                break
-            if float(cfg["budget_usd"]) > 0 and spent >= float(cfg["budget_usd"]):
-                stop = _stop("budget", f"spent ${spent:.2f} of [run].budget_usd = {cfg['budget_usd']}; "
-                             f"next was {step['prompt']}")
-                break
-            phase_cap = float(cfg["phase_budget_usd"])
-            if phase_cap > 0 and by_phase.get(str(step["phase"]), 0.0) >= phase_cap:
-                stop = _stop("budget", f"phase {step['phase']} spent ${by_phase[str(step['phase'])]:.2f} of "
-                             f"[run].phase_budget_usd = {cfg['phase_budget_usd']}; next was {step['prompt']}")
-                break
-            if step["recheck"]:  # one look per run: a second finds what the first did
-                tried.update(i.id for i in cycle.items if i.status == "blocked")
-            label = step["prompt"]
-            say(f"[{len(steps) + 1}] {label} — {step['why']}")
-            if step["command"] == "second-review":  # asked once, whatever it finds
-                _log(project, cycle, run_id, "second-review", item=step["args"][1])
-            before_print = fingerprint(project, cycle)
-            heads = {root: gitutil.resolve(root, "HEAD") for root in _repos(project)}
-            done_before = {i.id for i in cycle.items if i.status == "done"}
-            fixes_before = {f.id for f in cycle.fixes}
-            load_before = {k: v["open"] for k, v in selection.fix_load(cycle).items()}
-            backup = f"{BACKUP_REFS}/{run_id}/{len(steps) + 1:02d}"
-            for root, head in heads.items():  # HEAD before the step, kept where a rewrite cannot reach it
-                if head:
-                    gitutil.run(root, "update-ref", backup, head, check=False)
-            _log(project, cycle, run_id, "step-start", n=len(steps) + 1,
-                 **{k: step[k] for k in ("command", "args", "phase", "why")}, prompt=label,
-                 model=step_model(step, cfg, cycle),
-                 heads={display(project.root, r) or ".": h for r, h in heads.items()})
-            outcome = run_step(project, step, cfg, cycle, run_id, len(steps) + 1)
-            spent += float(outcome["cost_usd"] or 0)
-            by_phase[str(step["phase"])] = by_phase.get(str(step["phase"]), 0.0) + float(outcome["cost_usd"] or 0)
-            cycle = reload()
-            findings = [str(f) for f in checkmod.run(project, [cycle], quick=True) if f.level == "error"]
-            generated: list[str] = []
-            problems = audit(project, heads, generated, backup=backup)
-            record = {"n": len(steps) + 1, **{k: step[k] for k in ("command", "args", "phase", "why")},
-                      "prompt": label,
-                      **outcome, "changed": fingerprint(project, cycle) != before_print,
-                      "closed": [i.id for i in cycle.items if i.status == "done" and i.id not in done_before],
-                      "opened": [f.id for f in cycle.fixes if f.id not in fixes_before],
-                      "check_errors": findings, "audit": problems, "generated": generated}
-            steps.append(record)
-            _log(project, cycle, run_id, "step", **record)
-            for d in outcome["denied"]:
-                say(f"    denied — {d}")
-            for g in generated:
-                say(f"    note — {g}")
-            say(f"    {outcome['seconds']}s" + (f", ${outcome['cost_usd']:.2f}" if outcome["cost_usd"] else "")
-                + ("" if record["changed"] else ", nothing changed"))
-            if outcome["timed_out"]:
-                stop = _stop("timeout", f"{step['prompt']} ran past [run].step_timeout_s = {cfg['step_timeout_s']}")
-            elif outcome.get("killed"):
-                stop = _stop("step-failed", f"{step['prompt']} ended while {len(outcome['killed'])} subagent(s) it "
-                             f"started still ran, and they were stopped: {', '.join(outcome['killed'][:4])}. "
-                             "Nothing they found was recorded" + ("; it also left: " + "; ".join(problems)
-                                                                   if problems else ""),
-                             killed=outcome["killed"], problems=problems)
-            elif problems:
-                stop = _stop("audit", f"{step['prompt']} left: " + "; ".join(problems), problems=problems)
-            elif findings:
-                stop = _stop("check", f"{step['prompt']} left the bookkeeping inconsistent: {findings[0]}"
-                             + (f" (+{len(findings) - 1})" if len(findings) > 1 else ""), errors=findings)
-            elif outcome["is_error"]:
-                stop = _stop("step-failed", f"{step['prompt']} failed"
-                             + (f" (exit {outcome['exit_code']})" if outcome["exit_code"] else "")
-                             + f": {outcome['result'].strip().splitlines()[-1] if outcome['result'].strip() else ''}")
-            elif not record["changed"] and outcome["denied"]:
-                stop = _stop("permission", f"{step['prompt']} was denied {len(outcome['denied'])} call(s) and changed "
-                             f"nothing — first: {outcome['denied'][0]}. Allow what is safe in [run].allowed_tools "
-                             "(`rite permissions` lists what a step is given)", denied=outcome["denied"])
-            elif not record["changed"] and step.get("optional"):
-                continue  # a second review that finds nothing changes nothing, and that is an answer
-            elif not record["changed"]:
-                stop = _stop("no-progress", f"{step['prompt']} changed nothing: the same step would run again")
-            else:
-                for task in (t for t in cycle.tasks if t.status == "done" and t.id not in done_before
-                             and cfg["control"]):
-                    with contextlib.suppress(RiteError, gitutil.GitError, subprocess.SubprocessError, OSError):
-                        measured = compose.control(project, task)
-                        if measured["weak"]:
-                            record.setdefault("weak_criteria", []).append({"id": task.id, "weak": measured["weak"]})
-                            _log(project, cycle, run_id, "control", id=task.id, weak=measured["weak"])
-                            say(f"    {task.id}: {len(measured['weak'])} criterion(s) passed before the work "
-                                "too — they measure nothing")
-                odd = _anomaly(past, steps, record, float(cfg["anomaly_factor"]))
-                if odd:
-                    stop = _stop("anomaly", odd + ": look at what it did before more is spent")
+        try:
+            while True:
+                cycle = reload()
+                for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"]), int(cfg["max_minor_rounds"])):
+                    _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="rounds")
+                    say(f"  asked {d['id']}: {d['question']}")
+                cycle = reload()
+                step = next_step(cycle, gate=cfg["phase_gate"], acked=acked, tried=tried, only_phase=only_phase)
+                if cfg["second_review"] and (step["kind"] == "stop" and step["reason"] in ("gate", "done", "phase-done")
+                                             or step.get("command") == "review-phase"):
+                    seen = {str(e.get("item")) for e in read_journal(project, cycle)
+                            if e.get("event") == "second-review"}
+                    again = second_review(project, cycle, weak_criteria(project, cycle), seen)
+                    if again:
+                        step = again
+                if step["kind"] == "stop":
+                    stop = step
                     break
-                new = [f.id for f in cycle.fixes if f.id not in fixes_before and f.status == "pending"]
-                if new and int(cfg["stability_runs"]) >= 2:
-                    for d in unstable_evidence(project, cycle, new, int(cfg["stability_runs"])):
-                        _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="unstable")
-                        say(f"  asked {d['id']}: {d['question']}")
-                    _set_aside(project, record, say, "the evidence of " + ", ".join(new), cycle, run_id)
-                    cycle = reload()
-                closed = [f.id for f in cycle.fixes if f.status == "done" and f.id not in done_before]
-                if step["command"] == "fix-all" and not step["recheck"]:
-                    # depth first: a fix past the limit of rounds is asked about once, under that name
-                    for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"]), int(cfg["max_minor_rounds"])):
-                        _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="rounds")
-                        say(f"  asked {d['id']}: {d['question']}")
-                    cycle = reload()
-                    for d in _stalled(project, cycle, load_before, strikes):
-                        _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="stalled")
-                        say(f"  asked {d['id']}: {d['question']}")
-                    cycle = reload()
-                if not (closed and cfg["verify"]):
-                    continue
-                say(f"    verifying the closed fixes that go back to the same task(s) as {', '.join(closed)}")
+                if len(steps) >= int(cfg["max_steps"]):
+                    stop = _stop("max-steps", f"[run].max_steps = {cfg['max_steps']} reached; next was {step['prompt']}")
+                    break
+                if float(cfg["budget_usd"]) > 0 and spent >= float(cfg["budget_usd"]):
+                    stop = _stop("budget", f"spent ${spent:.2f} of [run].budget_usd = {cfg['budget_usd']}; "
+                                 f"next was {step['prompt']}")
+                    break
+                phase_cap = float(cfg["phase_budget_usd"])
+                if phase_cap > 0 and by_phase.get(str(step["phase"]), 0.0) >= phase_cap:
+                    stop = _stop("budget", f"phase {step['phase']} spent ${by_phase[str(step['phase'])]:.2f} of "
+                                 f"[run].phase_budget_usd = {cfg['phase_budget_usd']}; next was {step['prompt']}")
+                    break
+                if step["recheck"]:  # one look per run: a second finds what the first did
+                    tried.update(i.id for i in cycle.items if i.status == "blocked")
+                label = step["prompt"]
+                say(f"[{len(steps) + 1}] {label} — {step['why']}")
+                if step["command"] == "second-review":  # asked once, whatever it finds
+                    _log(project, cycle, run_id, "second-review", item=step["args"][1])
+                before_print = fingerprint(project, cycle)
                 heads = {root: gitutil.resolve(root, "HEAD") for root in _repos(project)}
-                found = guard_regressions(project, cycle, closed)
-                record["verify"] = found
-                _log(project, cycle, run_id, "verify", step=record["n"], **found)
-                for o in found["opened"]:
-                    say(f"    {o['red']} is red again: opened {o['id']} (origin {o['origin']})")
-                _set_aside(project, record, say, "the verification of " + ", ".join(r["id"] for r in found["ran"]),
-                           cycle, run_id)
-                left = [p for p in audit(project, heads) if "uncommitted" in p]
-                if not left:
-                    continue
-                stop = _stop("audit", "the verification commands of " + ", ".join(r["id"] for r in found["ran"])
-                             + " left: " + "; ".join(left), problems=left)
-            break
+                done_before = {i.id for i in cycle.items if i.status == "done"}
+                fixes_before = {f.id for f in cycle.fixes}
+                load_before = {k: v["open"] for k, v in selection.fix_load(cycle).items()}
+                backup = f"{BACKUP_REFS}/{run_id}/{len(steps) + 1:02d}"
+                for root, head in heads.items():  # HEAD before the step, kept where a rewrite cannot reach it
+                    if head:
+                        gitutil.run(root, "update-ref", backup, head, check=False)
+                _log(project, cycle, run_id, "step-start", n=len(steps) + 1,
+                     **{k: step[k] for k in ("command", "args", "phase", "why")}, prompt=label,
+                     model=step_model(step, cfg, cycle),
+                     heads={display(project.root, r) or ".": h for r, h in heads.items()})
+                outcome = run_step(project, step, cfg, cycle, run_id, len(steps) + 1)
+                spent += float(outcome["cost_usd"] or 0)
+                by_phase[str(step["phase"])] = by_phase.get(str(step["phase"]), 0.0) + float(outcome["cost_usd"] or 0)
+                cycle = reload()
+                findings = [str(f) for f in checkmod.run(project, [cycle], quick=True) if f.level == "error"]
+                generated: list[str] = []
+                problems = audit(project, heads, generated, backup=backup)
+                record = {"n": len(steps) + 1, **{k: step[k] for k in ("command", "args", "phase", "why")},
+                          "prompt": label,
+                          **outcome, "changed": fingerprint(project, cycle) != before_print,
+                          "closed": [i.id for i in cycle.items if i.status == "done" and i.id not in done_before],
+                          "opened": [f.id for f in cycle.fixes if f.id not in fixes_before],
+                          "check_errors": findings, "audit": problems, "generated": generated}
+                steps.append(record)
+                _log(project, cycle, run_id, "step", **record)
+                for d in outcome["denied"]:
+                    say(f"    denied — {d}")
+                for g in generated:
+                    say(f"    note — {g}")
+                say(f"    {outcome['seconds']}s" + (f", ${outcome['cost_usd']:.2f}" if outcome["cost_usd"] else "")
+                    + ("" if record["changed"] else ", nothing changed"))
+                if outcome["timed_out"]:
+                    stop = _stop("timeout", f"{step['prompt']} ran past [run].step_timeout_s = {cfg['step_timeout_s']}")
+                elif outcome.get("killed"):
+                    stop = _stop("step-failed", f"{step['prompt']} ended while {len(outcome['killed'])} subagent(s) it "
+                                 f"started still ran, and they were stopped: {', '.join(outcome['killed'][:4])}. "
+                                 "Nothing they found was recorded" + ("; it also left: " + "; ".join(problems)
+                                                                       if problems else ""),
+                                 killed=outcome["killed"], problems=problems)
+                elif problems:
+                    stop = _stop("audit", f"{step['prompt']} left: " + "; ".join(problems), problems=problems)
+                elif findings:
+                    stop = _stop("check", f"{step['prompt']} left the bookkeeping inconsistent: {findings[0]}"
+                                 + (f" (+{len(findings) - 1})" if len(findings) > 1 else ""), errors=findings)
+                elif outcome["is_error"]:
+                    stop = _stop("step-failed", f"{step['prompt']} failed"
+                                 + (f" (exit {outcome['exit_code']})" if outcome["exit_code"] else "")
+                                 + f": {outcome['result'].strip().splitlines()[-1] if outcome['result'].strip() else ''}")
+                elif not record["changed"] and outcome["denied"]:
+                    stop = _stop("permission", f"{step['prompt']} was denied {len(outcome['denied'])} call(s) and changed "
+                                 f"nothing — first: {outcome['denied'][0]}. Allow what is safe in [run].allowed_tools "
+                                 "(`rite permissions` lists what a step is given)", denied=outcome["denied"])
+                elif not record["changed"] and step.get("optional"):
+                    continue  # a second review that finds nothing changes nothing, and that is an answer
+                elif not record["changed"]:
+                    stop = _stop("no-progress", f"{step['prompt']} changed nothing: the same step would run again")
+                else:
+                    for task in (t for t in cycle.tasks if t.status == "done" and t.id not in done_before
+                                 and cfg["control"]):
+                        with contextlib.suppress(RiteError, gitutil.GitError, subprocess.SubprocessError, OSError):
+                            measured = compose.control(project, task)
+                            if measured["weak"]:
+                                record.setdefault("weak_criteria", []).append({"id": task.id, "weak": measured["weak"]})
+                                _log(project, cycle, run_id, "control", id=task.id, weak=measured["weak"])
+                                say(f"    {task.id}: {len(measured['weak'])} criterion(s) passed before the work "
+                                    "too — they measure nothing")
+                    odd = _anomaly(past, steps, record, float(cfg["anomaly_factor"]))
+                    if odd:
+                        stop = _stop("anomaly", odd + ": look at what it did before more is spent")
+                        break
+                    new = [f.id for f in cycle.fixes if f.id not in fixes_before and f.status == "pending"]
+                    if new and int(cfg["stability_runs"]) >= 2:
+                        for d in unstable_evidence(project, cycle, new, int(cfg["stability_runs"])):
+                            _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="unstable")
+                            say(f"  asked {d['id']}: {d['question']}")
+                        _set_aside(project, record, say, "the evidence of " + ", ".join(new), cycle, run_id)
+                        cycle = reload()
+                    closed = [f.id for f in cycle.fixes if f.status == "done" and f.id not in done_before]
+                    if step["command"] == "fix-all" and not step["recheck"]:
+                        # depth first: a fix past the limit of rounds is asked about once, under that name
+                        for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"]), int(cfg["max_minor_rounds"])):
+                            _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="rounds")
+                            say(f"  asked {d['id']}: {d['question']}")
+                        cycle = reload()
+                        for d in _stalled(project, cycle, load_before, strikes):
+                            _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="stalled")
+                            say(f"  asked {d['id']}: {d['question']}")
+                        cycle = reload()
+                    if not (closed and cfg["verify"]):
+                        continue
+                    say(f"    verifying the closed fixes that go back to the same task(s) as {', '.join(closed)}")
+                    heads = {root: gitutil.resolve(root, "HEAD") for root in _repos(project)}
+                    found = guard_regressions(project, cycle, closed)
+                    record["verify"] = found
+                    _log(project, cycle, run_id, "verify", step=record["n"], **found)
+                    for o in found["opened"]:
+                        say(f"    {o['red']} is red again: opened {o['id']} (origin {o['origin']})")
+                    _set_aside(project, record, say, "the verification of " + ", ".join(r["id"] for r in found["ran"]),
+                               cycle, run_id)
+                    left = [p for p in audit(project, heads) if "uncommitted" in p]
+                    if not left:
+                        continue
+                    stop = _stop("audit", "the verification commands of " + ", ".join(r["id"] for r in found["ran"])
+                                 + " left: " + "; ".join(left), problems=left)
+                break
+        except Interrupted as exc:  # a signal: the step and its block were killed on the way out
+            stop = _stop("interrupted", f"rite run got {exc}: the step under way was killed; running again resumes from the state")
         _log(project, cycle, run_id, "stop", **{k: v for k, v in stop.items() if k != "kind"},
              steps=len(steps), cost_usd=round(spent, 4))
+    _restore_signals(restore)
     cycle = reload()
     from . import risk
     weak = weak_criteria(project, cycle)
@@ -1329,6 +1366,7 @@ ADVICE = {
     "max-steps": "run again to go on, or raise [run].max_steps",
     "budget": "run again with a higher --budget to go on",
     "sandbox": "the OS sandbox cannot run here: install or allow what the detail names, or run with --bash open (or off)",
+    "interrupted": "the driver was stopped by a signal; look at what the step left (`git status`) and run again",
     "anomaly": "look at what the costly step did (`rite run {cycle} --log --tail 5`) before more is spent",
 }
 

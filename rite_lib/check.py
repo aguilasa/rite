@@ -587,6 +587,7 @@ class Checker:
         `[sections]` names its own titles (`rite.py sections` proposes them)."""
         titles = [*self.p.section_titles("evidence"), *self.p.section_titles("verification")]
         for fix in cycle.fixes:
+            self.check_reentrant(fix)
             if fix.status not in OPEN_FIX_STATUSES:
                 continue
             if markdown.first_section(fix.body, titles) is None:
@@ -595,6 +596,18 @@ class Checker:
                           + f": reproduce finds no command (set [sections].evidence / verification){near}")
             else:
                 self.check_evidence_runs(fix)
+
+    def check_reentrant(self, fix: Item) -> None:
+        """A block that runs Rite's own checks would run itself again: `rite verify` in a Verification
+        ran without end (#35). An open fix's Evidence and any fix's Verification are looked at."""
+        from . import compose  # compose imports this module
+        keys = ("evidence", "verification") if fix.status in OPEN_FIX_STATUSES else ("verification",)
+        for key in keys:
+            found = markdown.first_section(fix.body, self.p.section_titles(key))
+            nested = found and compose.reentrant(compose._shell_lines(found[1])[0])
+            if nested:
+                self.warn(fix.path, f"'{found[0]}' runs `rite {nested}`: a block that runs Rite's checks again "
+                          "never decides (reproduce and verify leave it undecided); write the product's own command")
 
     def check_unblocked_by(self, fix: Item) -> None:
         """A blocked fix waits on the environment; `unblocked_by` is the only thing that re-checks it."""

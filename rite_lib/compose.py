@@ -7,6 +7,7 @@ the whole context, so the ceremony around the work was measured as a third of an
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 import re
@@ -326,6 +327,7 @@ def profile_gates(project: Project, cycle: Cycle) -> list[str]:
 
 
 def gates(project: Project, *, cycle_name: str | None, item_id: str | None, tail: int = 20) -> dict:
+    _refuse_nested("gates")
     cycle = project.resolve_cycle(cycle_name)
     item = None
     if item_id:
@@ -569,6 +571,46 @@ def unpin_cli(command: str) -> tuple[str, list[str]]:
     return _PINNED_CLI.sub(swap, command), swapped
 
 
+# a block that runs Rite's own checks again: `rite verify` in a Verification ran the same block,
+# which ran `rite verify`, until thousands of processes (#35)
+NESTED = "RITE_IN_BLOCK"
+_REENTRANT = re.compile(r"\brite(?:\.py)?[\"']?\s+(verify|reproduce|gates|control)\b")
+_TMP_PREFIXES = ("rite-block-", "rite-reproduce-", "rite-control-")
+
+
+def reentrant(commands: list[str]) -> str | None:
+    """The Rite check one of ``commands`` runs (`verify`, `reproduce`, `gates`, `control`), or None."""
+    for command in commands:
+        found = _REENTRANT.search(command)
+        if found:
+            return found.group(1)
+    return None
+
+
+def _refuse_nested(what: str) -> None:
+    if os.environ.get(NESTED):
+        raise RiteError(f"a Verification or Evidence block runs `rite {what}`: a block checks the product, "
+                        "it does not run Rite's checks again (it would run itself without end)")
+
+
+def _block_env() -> dict:
+    return {**os.environ, "RITE_HOME": str(ops.PLUGIN_ROOT), NESTED: "1"}
+
+
+def _prune_tmp(days: float = 1.0) -> None:
+    """Remove the temp folders of blocks killed before their cleanup ran, older than ``days``."""
+    import shutil
+    import tempfile
+    import time
+    limit = time.time() - days * 86400
+    with contextlib.suppress(OSError):
+        for entry in os.scandir(tempfile.gettempdir()):
+            if entry.name.startswith(_TMP_PREFIXES) and entry.is_dir(follow_symlinks=False):
+                with contextlib.suppress(OSError):
+                    if entry.stat(follow_symlinks=False).st_mtime < limit:
+                        shutil.rmtree(entry.path, ignore_errors=True)
+
+
 def _run_one(command: str, where: Path, tail: int, shell: list[str] | None = None, *,
              timeout: float | None = None, cap_bytes: int | None = None) -> dict:
     """Run one command and keep its output: the tail when it passes, else up to ``cap_bytes`` of its
@@ -585,8 +627,7 @@ def _run_one(command: str, where: Path, tail: int, shell: list[str] | None = Non
     with tempfile.TemporaryFile() as out:
         # stdin closed: a heredoc arrives one line at a time, and `python -` would wait on it forever
         proc = subprocess.Popen(run[0], shell=run[1], cwd=where, stdout=out, stderr=out,
-                                stdin=subprocess.DEVNULL, env={**os.environ, "RITE_HOME": str(ops.PLUGIN_ROOT)},
-                                **group)
+                                stdin=subprocess.DEVNULL, env=_block_env(), **group)
         timed_out = False
         try:
             proc.wait(timeout=timeout)
@@ -594,6 +635,9 @@ def _run_one(command: str, where: Path, tail: int, shell: list[str] | None = Non
             timed_out = True
             _kill_tree(proc)
             proc.wait()
+        except BaseException:  # interrupted: the command runs in a session of its own and would outlive us
+            _kill_tree(proc)
+            raise
         seconds = round(time.monotonic() - started, 1)
         output, clipped, size = _read_capped(out, cap_bytes)
     code = None if timed_out else proc.returncode
@@ -649,7 +693,7 @@ def _run_block(commands: list[str], where: Path, tail: int, shell: list[str], *,
         with tempfile.TemporaryFile() as stray:  # what the script itself prints, outside every command
             proc = subprocess.Popen([shell[0], f"{here}/block.sh"], cwd=where, stdout=stray, stderr=stray,
                                     stdin=subprocess.DEVNULL,
-                                    env={**os.environ, "RITE_HOME": str(ops.PLUGIN_ROOT)}, **group)
+                                    env=_block_env(), **group)
             timed_out = False
             try:
                 proc.wait(timeout=timeout)
@@ -657,6 +701,9 @@ def _run_block(commands: list[str], where: Path, tail: int, shell: list[str], *,
                 timed_out = True
                 _kill_tree(proc)
                 proc.wait()
+            except BaseException:  # interrupted: the block runs in a session of its own
+                _kill_tree(proc)
+                raise
         ended = time.monotonic()
         results, previous, stopped = [], started_wall, False
         for k, command in enumerate(commands):
@@ -717,6 +764,8 @@ def reproduce(project: Project, *, fix_id: str | None, cycle_name: str | None, a
     with its children, `timed_out`. ``progress`` hears of each fix as soon as it is measured."""
     import shutil
     import tempfile
+    _refuse_nested("reproduce")
+    _prune_tmp()
     cycle = project.resolve_cycle(cycle_name)
     if all_open:
         fixes = sorted(selection.open_fixes(cycle), key=lambda f: f.n)
@@ -770,6 +819,18 @@ def reproduce(project: Project, *, fix_id: str | None, cycle_name: str | None, a
                 continue
             found = evidence_commands(fix.path.read_text(encoding="utf-8", errors="replace"),
                                       project.section_titles("evidence"), project.section_titles("verification"))
+            nested = reentrant(found["commands"])
+            if nested:  # it would run Rite's checks again, not the product's: never run, never decided
+                results.append({
+                    "id": fix.id, "path": display(project.root, fix.path), "runnable": False,
+                    "source": found["source"], "heading": found["heading"], "why": f"runs rite {nested}",
+                    "blocked": False, "resources": fix.fields.get("resources") or [],
+                    "recorded": found["recorded"], "commands": [], "held_bytes": 0, "over_limit": False,
+                    "missing_path": [], "timed_out": False, "cannot_decide": True,
+                })
+                if progress:
+                    progress(len(results), len(fixes), results[-1])
+                continue
             repo = project.work_dir(fix)
             where = repo
             if scratch and found["commands"]:
@@ -833,6 +894,8 @@ def verify(project: Project, fixes: list, *, tail: int = 20, timeout: float | No
     judges — `green` (every command exits 0), `red` (one does not), `undecided` (a command could not
     run as written, or was killed past the timeout) or `none` (nothing to run). A closed fix that is
     red is a repair that did not hold, or one a later change undid."""
+    _refuse_nested("verify")
+    _prune_tmp()
     if timeout is None:
         timeout = project.cfg["limits"]["reproduce_timeout_s"]
     shell = project_shell(project)
@@ -843,6 +906,12 @@ def verify(project: Project, fixes: list, *, tail: int = 20, timeout: float | No
                                       project.section_titles("verification"))
         where = project.work_dir(fix)
         commands = [unpin_cli(c)[0] for c in found["commands"]]
+        nested = reentrant(commands)
+        if nested:  # it would verify itself again, without end (#35)
+            results.append({"id": fix.id, "path": display(project.root, fix.path), "verdict": "undecided",
+                            "why": f"runs rite {nested}: a Verification checks the product, not Rite",
+                            "heading": found["heading"], "commands": []})
+            continue
         runs = (_run_block(commands, where, tail, shell, timeout=timeout, cap_bytes=cap) if shell and commands
                 else [_run_one(c, where, tail=tail, shell=shell, timeout=timeout, cap_bytes=cap) for c in commands])
         undecided = _undecidable(runs)["cannot_decide"]
@@ -885,6 +954,8 @@ def control(project: Project, task, *, tail: int = 20, timeout: float | None = N
     or names no command."""
     import shutil
     import tempfile
+    _refuse_nested("control")
+    _prune_tmp()
     if task.kind != "task" or task.status != "done":
         raise RiteError(f"{task.id}: control is for a task closed as done")
     repo = project.work_dir(task)

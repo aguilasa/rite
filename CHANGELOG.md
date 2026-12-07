@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A Verification or Evidence block that runs `rite verify` no longer runs itself without end**: a
+  block running `rite verify`, `reproduce`, `gates` or `control` is not run (`undecided`,
+  `cannot_decide`), those subcommands refuse to start from inside a block, and `rite check` warns
+  about such a block. One such Verification, closed in a run, grew to thousands of processes (#35).
+- **`rite run` stopped by a signal leaves nothing running**: on SIGTERM or SIGHUP it kills the step
+  and the block under way and writes `stop interrupted`; a command killed by a signal no longer
+  outlives the check that started it (#35).
+- **Temp folders of blocks killed before their cleanup are removed after a day** (#35).
+
 ## [0.39.0] — 2026-12-07
 
 ### Added
