@@ -50,7 +50,8 @@ them it covers the whole cycle, normally after `/rite:close-cycle`.
      a copy of it (`--pitfalls-from`). A fix whose `suggest` is `update-existing` extends that entry
      (its `proven by`, its `rule`), never a second entry for the same lesson.
    - **Promote** — a rule that caused fixes here and in an earlier cycle → a line in `rite.toml`
-     (guards, gates, resources) or `CLAUDE.md`: the `promote` entries, and each `carry_over` section
+     (guards, gates, resources) or `CLAUDE.md`: the `promote` entries (one not `confirmed` only if its
+     `path_matches` share its root cause: a shared path proves nothing), and each `carry_over` section
      (content the new profile lost), promoted or copied back.
    - **Report** — a failure of the rite itself → the text of an issue for the plugin repository.
    - **Prune** — the `prune` candidates; profile or pitfall entries no fix touched and that no longer

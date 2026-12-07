@@ -222,16 +222,22 @@ def suggest(project: Project, cycle: Cycle, previous: str | None = None,
             slot["proven_by"] = list(dict.fromkeys([*slot["proven_by"], *entry["proven_by"]]))
     promote = []
     for entry in merged.values():
+        # a fix under the entry's paths may have another cause: it is listed, never taken as a proof
         proofs = list(entry["proven_by"])
-        proofs += [f.id for f in fixes if f.id not in proofs and entry["paths"]
-                   and any(covers(p, path) for p in entry["paths"] for path in fix_paths[f.id])]
-        where = list(dict.fromkeys(owner[p] for p in proofs if p in owner))
+        by_paths = [f.id for f in fixes if f.id not in proofs and entry["paths"]
+                    and any(covers(p, path) for p in entry["paths"] for path in fix_paths[f.id])]
+        where = list(dict.fromkeys(owner[p] for p in [*proofs, *by_paths] if p in owner))
         if len(where) >= 2:
+            proven = {owner[p] for p in proofs if p in owner}
             promote.append({"title": entry["title"], "file": entry["file"], "proven_by": proofs,
-                            "cycles": where})
+                            "path_matches": by_paths, "cycles": where, "confirmed": len(proven) >= 2})
 
     prune = []
-    tracked = gitutil.run(project.root, "ls-files").splitlines() if gitutil.is_repo(project.root) else []
+    # in a split layout the paths an entry names live in the repositories of [repos], not here
+    tracked = []
+    for root in dict.fromkeys([project.root, *(project.repo_dir(n) for n in project.repo_names())]):
+        if project.is_git(root):
+            tracked += gitutil.run(root, "ls-files").splitlines()
     for entry in own:
         if entry["paths"] and not any(covers(p, t) for p in entry["paths"] for t in tracked):
             prune.append({"kind": "pitfall-paths-gone", "title": entry["title"], "file": files[0],
@@ -270,7 +276,10 @@ def render_text(s: dict) -> str:
         hit = ", ".join(m["title"] for m in k["matches_existing"])
         lines.append(f"  {k['fix']}: {k['suggest']}" + (f" — {hit}" if hit else ""))
     lines.append(f"promote ({len(s['promote'])}):")
-    lines += [f"  {p['title']} — {', '.join(p['proven_by'])} ({', '.join(p['cycles'])})" for p in s["promote"]]
+    lines += [f"  {p['title']} — {', '.join(p['proven_by']) or 'no proof'}"
+              + (f" (paths only: {', '.join(p['path_matches'])})" if p.get("path_matches") else "")
+              + f" ({', '.join(p['cycles'])})" + ("" if p.get("confirmed", True) else ", unconfirmed")
+              for p in s["promote"]]
     lines.append(f"prune ({len(s['prune'])}):")
     for p in s["prune"]:
         lines.append(f"  {p['title']}: paths gone ({', '.join(p['paths'])})" if p["kind"] == "pitfall-paths-gone"

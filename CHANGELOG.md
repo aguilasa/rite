@@ -10,8 +10,20 @@ All notable changes to this project are documented here. Versions follow [SemVer
   kills a step for time, as `0` means no limit for the budgets; for steps that legitimately run for
   hours. The board then shows only how long the step has run (#33).
 
+### Changed
+
+- **`rite retro-suggest` tells a proof from a shared path**: a `promote` entry lists the fixes its
+  pitfall names (`proven_by`) apart from the fixes that only touch its paths (`path_matches`), and is
+  `confirmed` only when the named ones span two cycles; `/rite:retro` promotes an unconfirmed entry
+  only once those fixes share its root cause (#32).
+
 ### Fixed
 
+- **`rite retro-suggest` finds a pitfall's paths in every repository**: in a split layout, an entry
+  whose paths exist only in a `[repos]` repository was proposed for pruning (#32).
+- **`rite check` says where a fix's commands run**: an Evidence or `unblocked_by` path that exists in
+  Rite's repository but not in the fix's is named as such, since the commands run from the fix's
+  repository (#32).
 - **`step_timeout_s = 0` no longer kills a step the moment it starts**: it passed validation and
   waited zero seconds; it now means no limit, and negative values other than `-1` are refused (#33).
 

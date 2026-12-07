@@ -139,6 +139,29 @@ class SplitTest(SplitCase):
         self.js("decision", "answer", asked, "--cycle", "demo", "--answer", "Yes")
         self.assertEqual(unblock(), 0)
 
+    def test_evidence_citing_a_rite_document_says_where_it_runs(self):
+        self.new_cycle()
+        fix = self.js("new-fix", "--cycle", "demo", "--origin", "DEMO-TASK-01", "--title", "probe",
+                      "--severity", "low")
+        write(self.docs / "docs/rite/cycles/demo/tools/probe.sh", "true\n")
+        path = self.docs / fix["path"]
+        path.write_text(path.read_text().replace("```text\n$\n```", "```text\n$ sh docs/rite/cycles/demo/tools/probe.sh\n```", 1))
+        [warning] = [w for w in self.findings("warn") if "probe.sh" in w]
+        self.assertIn("it is in Rite's repository, but the fix's commands run from the root of code", warning)
+
+    def test_retro_finds_pitfall_paths_in_the_product_repository(self):
+        self.new_cycle()
+        self.commit("src/platform/win.cpp", "int x;\n", "feat: platform")
+        [pfile] = [p for p in (self.docs / "docs/rite").rglob("*pitfalls*.md")] or [None]
+        self.assertIsNotNone(pfile)
+        with pfile.open("a", encoding="utf-8") as fh:
+            fh.write("\n## Platform paths\n\n- tags: path\n- paths: src/platform/*.cpp, gone/*.py\n"
+                     "- proven by: abc1234 (2026-01-01)\n- rule: keep separators\n\n"
+                     "## Gone\n\n- tags: old\n- paths: gone/*.py\n- proven by: abc1234 (2026-01-01)\n"
+                     "- rule: none\n")
+        prune = [p["title"] for p in self.js("retro-suggest", "demo")["prune"] if p["kind"] == "pitfall-paths-gone"]
+        self.assertEqual(prune, ["Gone"])
+
     def test_new_items_record_their_repository(self):
         self.new_cycle()
         self.assertEqual(fields(self.task_file(1))["repo"], "code")

@@ -611,13 +611,22 @@ class Checker:
             return
         for script in self.missing_scripts(fix, command):
             self.warn(fix.path, f"unblocked_by runs `{script}`, which is not in the repository: "
-                      "the command must run from HEAD as written")
+                      + (self._where(fix, script) or "the command must run from HEAD as written"))
 
     def _fix_root(self, fix: Item) -> Path:
         try:
             return self.p.git_root(fix)
         except RiteError:
             return self.p.root
+
+    def _where(self, fix: Item, path: str) -> str:
+        """Why a path missing from the fix's repository is missing: in a split layout it may be in
+        Rite's own repository, which the fix's commands do not run from."""
+        root = self._fix_root(fix)
+        if root != self.p.root and (self.p.root / path).exists():
+            return (f"it is in Rite's repository, but the fix's commands run from the root of "
+                    f"{root.name}: write the path from there")
+        return ""
 
     def missing_scripts(self, fix: Item, command: str) -> list[str]:
         """Scripts the first line of ``command`` runs that are not in the fix's repository."""
@@ -652,12 +661,12 @@ class Checker:
                 if not moved:
                     for script in self.missing_scripts(fix, first):
                         self.warn(fix.path, f"'{found[0]}' runs `{script}`, which is not in the repository: "
-                                  "evidence must run from HEAD as written")
+                                  + (self._where(fix, script) or "evidence must run from HEAD as written"))
                     root = self._fix_root(fix)
                     for path in dict.fromkeys(_reads(first)):
                         if path not in made and not (root / path).exists():
                             self.warn(fix.path, f"'{found[0]}' cites `{path}`, which is not in the repository: "
-                                      "evidence runs from the repository root")
+                                      + (self._where(fix, path) or "evidence runs from the repository root"))
                 made |= _writes(first)
                 if _pinned(command):
                     self.warn(fix.path, f"'{found[0]}' runs `{first}`, which reads a fixed git revision: "

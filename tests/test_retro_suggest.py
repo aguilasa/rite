@@ -77,8 +77,9 @@ class RetroSuggestTest(unittest.TestCase):
         self.assertEqual(keep["matches_existing"],
                          [{"title": "App entry", "file": "docs/rite/profiles/beta.pitfalls.md", "by": "paths"}])
         [promote] = data["promote"]
-        self.assertEqual((promote["title"], promote["proven_by"], promote["cycles"]),
-                         ("App entry", ["FIX-ALP-001", "FIX-BET-001"], ["alpha", "beta"]))
+        self.assertEqual((promote["title"], promote["proven_by"], promote["path_matches"], promote["cycles"],
+                          promote["confirmed"]),
+                         ("App entry", ["FIX-ALP-001"], ["FIX-BET-001"], ["alpha", "beta"], False))
         self.assertEqual([(p["kind"], p["title"]) for p in data["prune"]], [("pitfall-paths-gone", "Old tree")])
         [carry] = data["carry_over"]
         self.assertEqual((carry["section"], carry["from_cycle"], carry["content"]), ("Gates", "alpha", "- make test"))
@@ -89,7 +90,10 @@ class RetroSuggestTest(unittest.TestCase):
         path.write_text(path.read_text(encoding="utf-8").replace("FIX-ALP-001 (2026-01-10)",
                                                                  "FIX-ALP-001 (2026-01-10), FIX-BET-001 (2026-02-01)"),
                         encoding="utf-8")
-        self.assertEqual(self.js("beta")["keep"][0]["matches_existing"][0]["by"], "proven_by")
+        data = self.js("beta")
+        self.assertEqual(data["keep"][0]["matches_existing"][0]["by"], "proven_by")
+        [promote] = data["promote"]  # proven in two cycles by name, not by paths alone
+        self.assertEqual((promote["path_matches"], promote["confirmed"]), ([], True))
 
     def test_previous_can_be_named_and_a_first_cycle_has_none(self):
         data = self.js("alpha")
@@ -112,6 +116,7 @@ class RetroSuggestTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("FIX-BET-001: update-existing — App entry", out)
         self.assertIn("Gates (from alpha)", out)
+        self.assertIn("App entry — FIX-ALP-001 (paths only: FIX-BET-001) (alpha, beta), unconfirmed", out)
 
 
 if __name__ == "__main__":
