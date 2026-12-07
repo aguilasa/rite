@@ -119,6 +119,6 @@ notify = ""                                 # a command run when the run stops (
 phase_budget_usd = 0                        # 0: no limit
 verify = true                               # re-run the Verification of closed fixes after each step that closes one
 max_fix_rounds = 3                          # a fix deeper than this in fixes on fixes is handed to you
-step_timeout_s = 2700
+step_timeout_s = 2700                       # a step past it is killed; 0: no time limit
 budget_usd = 0                              # 0: no limit; the run stops once it has spent this
 step_budget_usd = 0                         # 0: no limit; passed to each step

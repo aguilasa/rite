@@ -293,7 +293,7 @@ Statuses and severities are fixed, not configurable:
 | `env_keep` | `[]` | variables a step keeps whatever their name |
 | `sandbox` | `false` | older form of `bash = "sandbox"` for the Bash a step already has (`allowed_tools`): the sandbox settings, checked before the first step. Prefer `bash` |
 | `max_fix_rounds` | `3` | a fix deeper than this in fixes on fixes is queued for the user instead of retried; `0`: no limit |
-| `step_timeout_s` | `2700` | a step past it is killed and the run stops |
+| `step_timeout_s` | `2700` | a step past it is killed with what it started and the run stops; `0` (or `-1`): no time limit, for steps that legitimately run for hours |
 | `budget_usd` | `0` | the run stops once its steps spent this; `0`: no limit |
 | `step_budget_usd` | `0` | `--max-budget-usd` of each step; `0`: no limit |
 

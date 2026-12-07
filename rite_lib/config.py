@@ -305,7 +305,10 @@ def parse(root: Path, text: str) -> Config:
     for key in ("max_steps", "max_fix_rounds", "max_minor_rounds", "stability_runs"):
         if isinstance(run[key], bool) or not isinstance(run[key], int) or run[key] < 0:
             errors.append(f"[run].{key} must be an integer >= 0")
-    for key in ("step_timeout_s", "budget_usd", "step_budget_usd", "phase_budget_usd", "anomaly_factor"):
+    timeout = run["step_timeout_s"]
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or (timeout < 0 and timeout != -1):
+        errors.append("[run].step_timeout_s must be a number >= 0 (0 or -1: no time limit)")
+    for key in ("budget_usd", "step_budget_usd", "phase_budget_usd", "anomaly_factor"):
         if isinstance(run[key], bool) or not isinstance(run[key], (int, float)) or run[key] < 0:
             errors.append(f"[run].{key} must be a number >= 0")
     for key in ("skip_permissions", "verify", "auto_allow", "worktree", "worktree_bash", "control", "env_strip", "sandbox", "second_review", "live"):

@@ -675,6 +675,23 @@ class RunTest(unittest.TestCase):
         else:
             self.fail(f"the session (pid {pid}) outlived its step")
 
+    def test_a_step_timeout_of_0_or_minus_1_is_no_limit(self):
+        from rite_lib import run as runmod
+        self.assertIsNone(runmod.step_timeout({"step_timeout_s": 0}))
+        self.assertIsNone(runmod.step_timeout({"step_timeout_s": -1}))
+        self.assertEqual(runmod.step_timeout({"step_timeout_s": 90}), 90.0)
+        self.configure("step_timeout_s = 0\n")
+        self.given(slow=1)
+        res = self.run_cycle("--max-steps", "1", code=1)
+        self.assertEqual(res["stop"]["reason"], "max-steps")
+
+
+    def test_a_negative_step_timeout_other_than_minus_1_is_refused(self):
+        self.configure("step_timeout_s = -2\n")
+        code, _, err = self.fx.rite("check")
+        self.assertNotEqual(code, 0)
+        self.assertIn("step_timeout_s", err)
+
     def test_a_second_driver_on_the_same_cycle_is_refused(self):
         lock = self.root / ".git/rite/run-alpha.lock"
         lock.parent.mkdir(parents=True, exist_ok=True)

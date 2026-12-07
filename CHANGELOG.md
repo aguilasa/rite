@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **A step of `rite run` may run without a time limit**: `[run].step_timeout_s = 0` (or `-1`) never
+  kills a step for time, as `0` means no limit for the budgets; for steps that legitimately run for
+  hours. The board then shows only how long the step has run (#33).
+
+### Fixed
+
+- **`step_timeout_s = 0` no longer kills a step the moment it starts**: it passed validation and
+  waited zero seconds; it now means no limit, and negative values other than `-1` are refused (#33).
+
 ## [0.38.0] — 2026-12-06
 
 ### Added

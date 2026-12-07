@@ -51,7 +51,7 @@ waits only on you does not hold the next one: what can run, runs.
 | `blocked` | what is left waits on blocked items no command here can unblock | 1 |
 | `permission` | a step was denied a tool call and changed nothing: the stop names the call; allow what is safe in `[run].allowed_tools` | 1 |
 | `no-progress` | a step changed nothing — the same step would run again | 1 |
-| `step-failed`, `timeout` | the session failed, ended while subagents it started still ran, or ran past `[run].step_timeout_s` | 1 |
+| `step-failed`, `timeout` | the session failed, ended while subagents it started still ran, or ran past `[run].step_timeout_s` (`0`: no limit) | 1 |
 | `check` | the step left the bookkeeping inconsistent (`rite check --quick`) | 1 |
 | `audit` | the step left uncommitted files, rewrote history, committed a read-only path, or committed a generated path its `check` rejects | 1 |
 | `max-steps`, `budget` | `[run].max_steps`, `[run].budget_usd` or `[run].phase_budget_usd` reached | 1 |
@@ -297,7 +297,8 @@ commits made so far, and warns when the session has printed nothing for five min
 is fetched again as it moves, not the whole cycle. What a step runs may quote the project: a board
 bound to another address than this machine (`--host`) serves the counters only, unless started with
 `--show-activity`. Each step's raw stream is kept beside the journal, in `run-<cycle>/<run>-<n>.jsonl`,
-for the last five runs. Past `step_timeout_s` the session is killed with everything it started.
+for the last five runs. Past `step_timeout_s` the session is killed with everything it started; with `0` it is never killed
+for time, and the board shows how long it has run.
 
 Around the step: the phase's rail (execute → review → fix → phase review, with where the run is),
 what the steps left would cost by this repository's own history, and — once stopped — the step a new

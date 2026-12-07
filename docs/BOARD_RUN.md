@@ -50,7 +50,7 @@ Baixo risco: só eventos novos no diário e mais campos no painel.
 - Painel novo:
   - **Cabeçalho**: estado, tempo decorrido contando no navegador, fase, checkout (ramo, commits à
     frente), `pid`.
-  - **Barras**: gasto / teto, passos / máximo, tempo do passo atual / `step_timeout_s`.
+  - **Barras**: gasto / teto, passos / máximo, tempo do passo atual / `step_timeout_s` (sem limite, `0` ou `-1`: só o tempo decorrido).
   - **Passo atual**: comando, motivo, há quanto tempo.
   - **Passos concluídos**: uma linha por passo, que abre para mostrar itens fechados e abertos (com
     link), turnos, tokens, negações, auditoria, veredito de cada verificação, critérios fracos,

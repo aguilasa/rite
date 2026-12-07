@@ -698,7 +698,7 @@ def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None
             reader = threading.Thread(target=read, args=(proc.stdout,), daemon=True)
             reader.start()
             try:
-                proc.wait(timeout=float(cfg["step_timeout_s"]))
+                proc.wait(timeout=step_timeout(cfg))
             except subprocess.TimeoutExpired:
                 compose._kill_tree(proc)
                 with contextlib.suppress(subprocess.SubprocessError):
@@ -722,6 +722,13 @@ def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None
             "usage": out.get("usage"), "denied": _denied(out),
             "session_id": out.get("session_id") or (watch.state["session_id"] if watch else None),
             "killed": list(watch.killed) if watch else []}
+
+
+def step_timeout(cfg: dict) -> float | None:
+    """Seconds a step may run; None when `[run].step_timeout_s` is 0 or -1 (no limit, as the budgets
+    read 0)."""
+    value = float(cfg["step_timeout_s"])
+    return value if value > 0 else None
 
 
 def _generator_check(root: Path, command: str) -> str | None:
@@ -1316,7 +1323,7 @@ ADVICE = {
     "no-progress": "read what the step reported (`rite run {cycle} --log --tail 5`): the same step would run again",
     "permission": "allow what is safe in [run].allowed_tools (`rite permissions` lists what a step is given), then run again",
     "step-failed": "read the step's last lines (`rite run {cycle} --log --tail 5`); running again resumes from the state",
-    "timeout": "raise [run].step_timeout_s or split the work; running again resumes from the state",
+    "timeout": "raise [run].step_timeout_s (0: no limit) or split the work; running again resumes from the state",
     "check": "`rite check` names what is inconsistent: repair the bookkeeping before running again",
     "audit": "look at what the step left (`git status`, `git log`) before running again",
     "max-steps": "run again to go on, or raise [run].max_steps",

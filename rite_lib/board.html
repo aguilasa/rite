@@ -115,7 +115,10 @@
               <div class="d-flex justify-content-between"><span>Steps</span><span>{{ cycle.run.steps.length }}<span v-if="cycle.run.current"> + 1 running</span> of {{ cycle.run.limits.max_steps }}</span></div>
               <div class="progress" style="height: 6px"><div class="progress-bar" :class="barClass(cycle.run.steps.length / cycle.run.limits.max_steps)" :style="{ width: pct(cycle.run.steps.length / cycle.run.limits.max_steps) }"></div></div>
             </div>
-            <div class="col-md-4" v-if="cycle.run.current && cycle.run.running && cycle.run.limits.step_timeout_s">
+            <div class="col-md-4" v-if="cycle.run.current && cycle.run.running && !(cycle.run.limits.step_timeout_s > 0)">
+              <div class="d-flex justify-content-between"><span>This step</span><span>{{ dur(since(cycle.run.current.at)) }}, no time limit</span></div>
+            </div>
+            <div class="col-md-4" v-if="cycle.run.current && cycle.run.running && cycle.run.limits.step_timeout_s > 0">
               <div class="d-flex justify-content-between"><span>This step</span><span>{{ dur(since(cycle.run.current.at)) }} of {{ dur(cycle.run.limits.step_timeout_s) }}</span></div>
               <div class="progress" style="height: 6px"><div class="progress-bar" :class="barClass(since(cycle.run.current.at) / cycle.run.limits.step_timeout_s)" :style="{ width: pct(since(cycle.run.current.at) / cycle.run.limits.step_timeout_s) }"></div></div>
             </div>
