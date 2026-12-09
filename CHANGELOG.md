@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **`rite rebind --repo` moves an item's work commit to another repository**: `done_commit` recorded
+  in the wrong repository of a split layout could not be corrected. `--repo` names where the commit is
+  (`.` Rite's own); without it, a SHA the item's repository lacks is looked up in Rite's, as `finish`
+  does, and the item's `repo` follows. A commit that touches none of the item's `files` is warned
+  about (#36).
+
+### Fixed
+
+- **`rite finish` without `--sha` no longer records a commit older than the work**: it took HEAD of
+  the item's repository unchecked, an unrelated product commit for a fix made in Rite's documents. A
+  HEAD older than the item's `active_since` is now refused, asking for the work commit (#36).
+
 ## [0.39.1] — 2026-12-07
 
 ### Fixed

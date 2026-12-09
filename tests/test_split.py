@@ -124,6 +124,39 @@ class SplitTest(SplitCase):
         self.assertEqual(code, 1)  # a commit in neither repository is still refused
         self.assertIn("is not a commit in code", err)
 
+    def test_rebind_moves_a_work_commit_to_another_repository(self):
+        self.new_cycle()
+        fix = self.js("new-fix", "--cycle", "demo", "--origin", "DEMO-TASK-01", "--title", "notes",
+                      "--severity", "low")
+        path = self.docs / fix["path"]
+        product = self.commit("src/x.py", "x\n", "feat: unrelated")
+        self.js("finish", fix["id"], "--cycle", "demo", "--sha", product)  # recorded in the wrong repository
+        docs = self.commit("docs/plans/plan-name.md", PLAN + "\nnoted\n", "docs: the note", repo=self.docs)
+        moved = self.js("rebind", fix["id"], "--cycle", "demo", "--sha", docs)  # found in Rite's own (#36)
+        self.assertEqual((moved["old_repo"], moved["repo"], moved["done_commit"]), ("code", ".", docs))
+        self.assertEqual((fields(path)["repo"], fields(path)["done_commit"]), (".", docs))
+        self.assertIn("**Repository** — `code` -> `.`", path.read_text())
+        back = self.js("rebind", fix["id"], "--cycle", "demo", "--sha", product, "--repo", "code")
+        self.assertEqual((back["repo"], fields(path)["repo"]), ("code", "code"))
+        code, _, err = self.rite("rebind", fix["id"], "--cycle", "demo", "--sha", product, "--repo", "nowhere")
+        self.assertEqual(code, 1)
+        self.assertIn("is not a repository here", err)
+
+    def test_finish_without_sha_refuses_a_head_older_than_the_work(self):
+        self.new_cycle()
+        self.commit("src/old.py", "x\n", "feat: before the work")
+        fix = self.js("new-fix", "--cycle", "demo", "--origin", "DEMO-TASK-01", "--title", "late",
+                      "--severity", "low")
+        import time
+        time.sleep(1.1)  # commit times are whole seconds
+        self.js("begin", "fix", "--id", fix["id"], "--cycle", "demo")
+        code, _, err = self.rite("finish", fix["id"], "--cycle", "demo")
+        self.assertEqual(code, 1)
+        self.assertIn("predates the work on", err)
+        time.sleep(1.1)
+        sha = self.commit("src/new.py", "x\n", "fix: the work")
+        self.assertEqual(self.js("finish", fix["id"], "--cycle", "demo")["closed"]["done_commit"], sha)
+
     def test_reproduce_runs_a_wait_on_a_decision_where_rite_toml_is(self):
         self.new_cycle()
         fix = self.js("new-fix", "--cycle", "demo", "--origin", "DEMO-TASK-01", "--title", "waits",

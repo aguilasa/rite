@@ -340,6 +340,9 @@ def _result_text(verb: str, res: dict) -> str:
                      + ", ".join(res["outside_files"]))
     if res.get("amended_files"):
         lines.append("  amended `files` with: " + ", ".join(res["amended_files"]))
+    if res.get("old_repo") and res.get("repo") != res.get("old_repo"):
+        lines.append(f"  repository: {res['old_repo']} -> {res['repo']}")
+    lines += [f"  warning: {w}" for w in res.get("warnings") or [] if isinstance(w, str)]
     if res.get("unpinned"):
         lines.append('  CLI path of an installed version rewritten to "$RITE_HOME/bin/rite" in: '
                      + ", ".join(res["unpinned"]))
@@ -356,7 +359,7 @@ def cmd_close(project: Project, args) -> int:
 
 def cmd_rebind(project: Project, args) -> int:
     cycle, item = _item(project, args, args.id)
-    res = ops.rebind(project, cycle, item, sha=args.sha, commit=not args.no_commit)
+    res = ops.rebind(project, cycle, item, sha=args.sha, commit=not args.no_commit, repo=args.repo)
     _emit(args, res, _result_text(f"rebound {res['old_commit']} ->", res))
     return EXIT_OK
 
@@ -1053,6 +1056,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="point a closed item at its rewritten work commit (after squash/rebase)")
     s.add_argument("id")
     s.add_argument("--sha", required=True, help="the work commit as it is now")
+    s.add_argument("--repo", help="the repository the commit is in (`.` Rite's own); default: the item's, "
+                   "then Rite's")
     s.add_argument("--no-commit", action="store_true")
     s.set_defaults(fn=cmd_rebind)
 

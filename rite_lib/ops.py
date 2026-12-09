@@ -451,12 +451,18 @@ def close(project: Project, cycle: Cycle, item: Item, *, sha: str | None = None,
         if amend_files:
             raise RiteError("--amend-files needs a work commit: with --no-repo there are no paths to add")
         return _close_without_commit(project, cycle, item, sha=sha, reason=reason, commit=commit)
+    given = bool(sha)
     sha = sha or "HEAD"
     root = project.git_root(item)
     if not gitutil.is_repo(root):
         raise RiteError("close needs git: done_on and the file list come from the work commit")
     where = f" in {project.repo_of(item)}" if project.repo_of(item) else ""
     full = gitutil.resolve(root, sha)
+    if full and not given and not force and _before(gitutil.commit_time(root, full), item.fields.get("active_since")):
+        # HEAD taken for granted was a commit from before the work began: not this item's (#36)
+        raise RiteError(f"HEAD{where} ({gitutil.short(root, full)}, {gitutil.commit_date(root, full)}) predates the "
+                        f"work on {item.id}: pass --sha with its work commit (in Rite's repository when only "
+                        "Rite documents changed), or --sha HEAD if it is this one")
     moved = None
     if not full and sha != "HEAD" and root != project.root and gitutil.is_repo(project.root):
         # a fix of a task whose work lives in another repository, repaired in Rite's own documents (a
@@ -533,6 +539,15 @@ def _resume_close(project: Project, cycle: Cycle, item: Item, sha: str | None, n
     return {"id": item.id, "repo": project.repo_of(item), "done_on": item.fields.get("done_on"),
             "done_commit": recorded, "work_subject": None, "outside_files": [], "amended_files": [],
             "resumed": True, **result}
+
+
+def _before(at, start) -> bool:
+    """Whether time ``at`` is strictly earlier than ``start``; False when either is unknown."""
+    try:
+        a, b = dt.datetime.fromisoformat(str(at)), dt.datetime.fromisoformat(str(start))
+        return (a - b).total_seconds() < 0
+    except (TypeError, ValueError):
+        return False
 
 
 def _declared_files(item: Item) -> list[str]:
@@ -774,31 +789,60 @@ def delete_item(project: Project, cycle: Cycle, item: Item, *, reason: str, deta
     return {**result, "deleted_on": today, "reason": reason.strip(), **res}
 
 
-def rebind(project: Project, cycle: Cycle, item: Item, *, sha: str, commit: bool = True) -> dict:
-    """Point a closed item at its work commit again after a squash or rebase rewrote that commit.
+def rebind(project: Project, cycle: Cycle, item: Item, *, sha: str, commit: bool = True,
+           repo: str | None = None) -> dict:
+    """Point a closed item at its work commit again after a squash or rebase rewrote that commit, or
+    at a commit of another repository when it was recorded in the wrong one (#36).
 
-    Only `done_commit` changes: the item stays done and its review state is kept. Why not close again:
-    closing reopens the review and repeats the Execution Log entry for work that did not change.
+    Only `done_commit` (and, moved, `repo`) changes: the item stays done and its review state is kept.
+    Why not close again: closing reopens the review and repeats the Execution Log entry for work that
+    did not change. ``repo`` names where the commit is (`.` Rite's own repository); without it, a commit
+    the item's repository lacks is looked for in Rite's, as `finish` does.
     """
     if item.status not in ("done", "stale"):
         raise RiteError(f"{item.id} has status {item.status!r}; rebind is for done or stale items")
-    root = project.git_root(item)
+    old_repo = project.repo_of(item) or "."
+    if repo is not None:
+        names = [".", *project.repo_names()]
+        if repo not in names:
+            raise RiteError(f"--repo {repo!r} is not a repository here ({', '.join(names)})")
+        root = project.root if repo == "." else project.repo_dir(repo)
+    else:
+        root = project.git_root(item)
     if not gitutil.is_repo(root):
         raise RiteError("rebind needs git")
     full = gitutil.resolve(root, sha)
+    if not full and repo is None and root != project.root and gitutil.is_repo(project.root):
+        full = gitutil.resolve(project.root, sha)  # repaired in Rite's own documents
+        if full:
+            root, repo = project.root, "."
     if not full:
-        raise RiteError(f"{sha!r} is not a commit" + (f" in {project.repo_of(item)}" if project.repo_of(item) else ""))
+        where = repo if repo is not None else project.repo_of(item)
+        raise RiteError(f"{sha!r} is not a commit" + (f" in {where}" if where else "")
+                        + ("; --repo names the repository it is in" if repo is None and project.repo_names() else ""))
     subj = gitutil.subject(root, full)
     if is_bookkeeping(subj):
         raise RiteError(f"{sha} is a bookkeeping commit ({subj!r}); pass the work commit")
     old = item.fields.get("done_commit")
     short = gitutil.short(root, full)
-    if str(old) == short:
+    new_repo = repo if repo is not None else old_repo
+    if str(old) == short and new_repo == old_repo:
         raise RiteError(f"{item.id} already points at {short}")
+    warnings = []
+    declared = _declared_files(item)
+    if declared:
+        touched = gitutil.changed_files(root, full)
+        if touched and len(_outside_declared(declared, touched, set())) == len(touched):
+            warnings.append(f"{short} touches none of {item.id}'s files ({', '.join(declared)})")
+    updates = {"done_commit": short}
+    if new_repo != old_repo:
+        updates["repo"] = new_repo
     today = dt.date.today().isoformat()
-    _write_item(item, {"done_commit": short},
-                f"- **Rebound** ({today}): done_commit `{old}` -> `{short}`: {subj}",
-                project.section_titles("execution_log"))
+    log = f"- **Rebound** ({today}): done_commit `{old}` -> `{short}`: {subj}"
+    if new_repo != old_repo:
+        log += f"\n  - **Repository** — `{old_repo}` -> `{new_repo}`"
+    _write_item(item, updates, log, project.section_titles("execution_log"))
     result = _finish(project, cycle, [item.path], bookkeeping_message(project, "rebind", item.id, cycle=cycle),
                      commit)
-    return {"id": item.id, "old_commit": old, "done_commit": short, "work_subject": subj, **result}
+    return {"id": item.id, "old_commit": old, "done_commit": short, "work_subject": subj,
+            "old_repo": old_repo, "repo": new_repo, "warnings": warnings, **result}
