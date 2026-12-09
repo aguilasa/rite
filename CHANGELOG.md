@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A work commit `finish` finds in Rite's own repository is quoted where it is**: the Execution
+  Log listed its files with `git -C <the item's old repository>`, where the commit does not exist;
+  it is now `git show` (#37).
+
 ## [0.40.0] — 2026-12-09
 
 ### Added

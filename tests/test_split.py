@@ -119,6 +119,9 @@ class SplitTest(SplitCase):
         self.assertEqual(closed["closed"]["done_commit"], sha)
         self.assertEqual((fields(path)["repo"], fields(path)["status"]), (".", "done"))
         self.assertIn("not in code", path.read_text())
+        # the files are listed by a command that runs where the commit is (#37)
+        self.assertIn(f"Files (`git show --name-status {sha}`)", path.read_text())
+        self.assertIn("docs/plans/plan-name.md", git(self.docs, "show", "--name-status", sha))
         self.assertEqual([e for e in self.findings("error") if "done_commit" in e], [])
         code, _, err = self.rite("finish", "DEMO-TASK-01", "--cycle", "demo", "--sha", "0000000")
         self.assertEqual(code, 1)  # a commit in neither repository is still refused

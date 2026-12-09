@@ -488,7 +488,8 @@ def close(project: Project, cycle: Cycle, item: Item, *, sha: str | None = None,
     updates.update(timing(item, "done", at))
     if item.kind == "task":
         updates["reviewed_on"] = "pending"
-    label = project.repo_label(item)
+    # moved to Rite's own repository: the item still names the old one, where the commit is not (#37)
+    label = None if moved else project.repo_label(item)
     git_c = f"git -C {label}" if label else "git"
     log = [f"- **Closed** — commit `{short}`{where} ({date}): {subj}",
            *([f"  - **Repository** — the work commit is in this repository, not in {moved}: `repo` is now `.`"]
