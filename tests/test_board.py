@@ -14,7 +14,7 @@ from unittest import mock
 import urllib.error
 import urllib.request
 
-from fixtures import Fixture, write
+from fixtures import Fixture, fields, write
 from rite_lib import board
 from rite_lib.model import RiteError
 
@@ -59,6 +59,7 @@ class BoardTest(unittest.TestCase):
         self.board = board.Board(self.root, poll=0.05)
         self.server = board.bind("127.0.0.1", _free_port(), tries=50)
         self.server.board = self.board
+        self.server.token = "t0ken"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         threading.Thread(target=self.board.watch, daemon=True).start()
         self.assertTrue(self.board.watching.wait(5), "the watcher took no snapshot")
@@ -338,6 +339,67 @@ class BoardTest(unittest.TestCase):
         got = self.get(f"/api/cycle?folder={folder}")
         self.assertEqual((got["viewing"]["ahead"], [f["status"] for f in got["fixes"] if f["id"] == fix]),
                          (0, ["in-progress"]))
+
+    # --- answering a queued decision ---------------------------------------------------
+    def asked(self) -> str:
+        fix = json.loads(self.fx.rite("new-fix", "--cycle", "alpha", "--origin", "ALP-TASK-01", "--title", "t",
+                                      "--severity", "low", "--json")[1])["id"]
+        self.fx.git("add", "-A")
+        self.fx.git("commit", "-q", "-m", "chore: fix item")
+        code, out, err = self.fx.rite("decision", "new", "--cycle", "alpha", "--item", fix, "--block",
+                                      "--question", "Defer it?", "--option", "defer", "--option", "fix now",
+                                      "--recommended", "fix now", "--json")
+        self.assertEqual(code, 0, err)
+        self.fix = fix
+        return json.loads(out)["id"]
+
+    def post(self, body: dict, headers: dict | None = None) -> tuple[int, dict]:
+        data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(self.url + "api/decision", data=data, method="POST",
+                                     headers={"Content-Type": "application/json", "X-Rite-Token": "t0ken",
+                                              **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"{}")
+
+    def test_the_page_carries_its_token(self):
+        page = self.get("/")
+        self.assertIn("const TOKEN = 't0ken';", page)
+        self.assertNotIn("__RITE_TOKEN__", page)
+
+    def test_a_decision_is_answered_from_the_board(self):
+        dec = self.asked()
+        folder = "docs/rite/cycles/alpha"
+        code, done = self.post({"folder": folder, "id": dec, "answer": "fix now"})
+        self.assertEqual(code, 200, done)
+        self.assertEqual((done["answer"], done["unblocked"]), ("fix now", self.fix))
+        self.assertEqual(self.fx.git("log", "-1", "--format=%s").strip(), f"chore(rite): decide {dec}")
+        self.assertEqual(fields(next((self.root / folder).glob(f"{self.fix}*")))["status"], "pending")
+        self.assertEqual(self.get(f"/api/cycle?folder={folder}")["decisions"], [])
+        self.assertEqual(self.post({"folder": folder, "id": dec, "answer": "defer"})[0], 409)
+
+    def test_the_users_own_words_and_a_note_are_kept(self):
+        dec = self.asked()
+        code, done = self.post({"folder": "docs/rite/cycles/alpha", "id": dec, "answer": "split it", "note": "later"})
+        self.assertEqual((code, done["answer"], done["note"]), (200, "split it", "later"))
+
+    def test_a_write_from_anywhere_else_is_refused(self):
+        dec = self.asked()
+        body = {"folder": "docs/rite/cycles/alpha", "id": dec, "answer": "defer"}
+        port = self.server.server_address[1]
+        for headers in ({"X-Rite-Token": ""}, {"X-Rite-Token": "wrong"}, {"Host": f"evil.example:{port}"},
+                        {"Origin": "http://evil.example"}):
+            self.assertEqual(self.post(body, headers)[0], 403, headers)
+        self.assertEqual(len(self.get("/api/cycle?folder=docs/rite/cycles/alpha")["decisions"]), 1)
+
+    def test_a_bad_answer_is_refused(self):
+        dec = self.asked()
+        folder = "docs/rite/cycles/alpha"
+        self.assertEqual(self.post({"folder": folder, "id": "DEC-ALP-099", "answer": "x"})[0], 404)
+        self.assertEqual(self.post({"folder": "nowhere", "id": dec, "answer": "x"})[0], 404)
+        self.assertEqual(self.post({"folder": folder, "id": dec, "answer": "  "})[0], 400)
 
     def test_every_view_mounts_in_a_browser(self):
         """The page itself, in a real browser: needs Chrome and the CDN, so it runs only when asked."""

@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Decisions are answered on the board**: each open decision shows its options (the recommended
+  one first), a field for the user's own words and a note. The answer is recorded and committed as
+  `rite decision answer` does, and the item it blocked goes back to pending. Only on a board bound
+  to loopback, from its own page (a per-process token; `Host` and `Origin` checked).
+
 ## [0.40.2] — 2026-12-10
 
 ### Fixed

@@ -240,11 +240,29 @@
         </div>
       </div>
       <div v-if="cycle.decisions && cycle.decisions.length" class="alert alert-warning py-2">
-        <strong>{{ cycle.decisions.length }} decision(s) wait for you</strong> <small>— answer with <code>/rite:decide</code></small>
-        <ul class="mb-0 small">
-          <li v-for="d in cycle.decisions" :key="d.id"><strong>{{ d.id }}</strong><span v-if="d.item"> · <a :href="itemHref(d.item)">{{ d.item }}</a></span> — {{ d.question }}
-            <span class="text-secondary">[{{ d.options.map(o => o === d.recommended ? o + ' (recommended)' : o).join(' / ') }}]</span></li>
-        </ul>
+        <strong>{{ cycle.decisions.length }} decision(s) wait for you</strong>
+        <small>— answer {{ TOKEN ? 'here or ' : '' }}with <code>/rite:decide</code></small>
+        <div v-for="d in cycle.decisions" :key="d.id" class="mt-2 pt-2 border-top border-warning-subtle small" :data-decision="d.id">
+          <div><strong>{{ d.id }}</strong><span v-if="d.item"> · <a :href="itemHref(d.item)">{{ d.item }}</a></span>
+            <span v-if="d.kind" class="badge text-bg-light ms-1">{{ d.kind }}</span> — {{ d.question }}</div>
+          <div v-if="d.context" class="text-secondary">{{ d.context }}</div>
+          <template v-if="TOKEN">
+            <div class="d-flex flex-wrap gap-1 mt-1">
+              <button v-for="o in optionsOf(d)" :key="o" type="button" class="btn btn-sm"
+                      :class="o === d.recommended ? 'btn-warning' : 'btn-outline-secondary'"
+                      :disabled="!!answering[d.id]" @click="answer(d, o)">{{ o }}<span v-if="o === d.recommended"> (recommended)</span></button>
+            </div>
+            <div class="input-group input-group-sm mt-1">
+              <input class="form-control" placeholder="another answer, in your own words" v-model="draftOf(d).own"
+                     :disabled="!!answering[d.id]" @keyup.enter="draftOf(d).own.trim() && answer(d, draftOf(d).own.trim())">
+              <input class="form-control" placeholder="note (optional)" v-model="draftOf(d).note" :disabled="!!answering[d.id]">
+              <button type="button" class="btn btn-outline-secondary" :disabled="!!answering[d.id] || !draftOf(d).own.trim()"
+                      @click="answer(d, draftOf(d).own.trim())">Answer</button>
+            </div>
+            <div v-if="answerError[d.id]" class="text-danger mt-1">{{ answerError[d.id] }}</div>
+          </template>
+          <div v-else class="text-secondary">[{{ d.options.map(o => o === d.recommended ? o + ' (recommended)' : o).join(' / ') }}]</div>
+        </div>
       </div>
       <ul class="nav nav-tabs mb-3">
         <li class="nav-item" v-for="tab in ['tasks', 'fixes']" :key="tab">
@@ -347,6 +365,8 @@
   dark.addEventListener('change', theme);
 
   if (!window.Vue) return; // offline: the static notice stays
+  // the board's own token: present only when it takes answers (bound to loopback)
+  const TOKEN = '__RITE_TOKEN__';
   document.getElementById('offline').remove();
 
   // #/  ·  #/cycle/<folder>?tab=tasks|fixes[&<field>=<filter>…]  ·  #/item/<folder>/<id>
@@ -490,7 +510,8 @@
       }
       const sort = { tasks: { key: 'phase', dir: 'asc' }, fixes: { key: 'origin', dir: 'asc' } };
       return { route, conn: 'connecting', error: '', cycles: null, cycle: null, item: null,
-               flashing: new Set(), filters, showFilters, sort, FIELDS, HAS_LABEL,
+               flashing: new Set(), filters, showFilters, sort, FIELDS, HAS_LABEL, TOKEN,
+               answering: {}, answerError: {}, drafts: {},
                now: Date.now(), skew: 0, openSteps: new Set(),
                notify: 'Notification' in window ? Notification.permission : 'unsupported' };
     },
@@ -525,6 +546,21 @@
       },
     },
     methods: {
+      optionsOf(d) { const o = d.options || []; return d.recommended ? [d.recommended, ...o.filter(x => x !== d.recommended)] : o; },
+      draftOf(d) { if (!this.drafts[d.id]) this.drafts[d.id] = { own: '', note: '' }; return this.drafts[d.id]; },
+      async answer(d, text) {
+        this.answering[d.id] = true; this.answerError[d.id] = '';
+        try {
+          const res = await fetch('/api/decision', { method: 'POST', cache: 'no-store',
+            headers: { 'Content-Type': 'application/json', 'X-Rite-Token': TOKEN },
+            body: JSON.stringify({ folder: this.cycle.folder, id: d.id, answer: text, note: this.draftOf(d).note.trim() }) });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || res.statusText);
+          delete this.drafts[d.id];
+          await this.load();
+        } catch (e) { this.answerError[d.id] = e.message; }
+        finally { this.answering[d.id] = false; }
+      },
       // the markdown views' rule: nothing → an em dash, a list → comma-separated
       cell(v) {
         if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) return '—';

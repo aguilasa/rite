@@ -1,8 +1,9 @@
 """`rite serve`: a read-only board of the cycles, served over HTTP to a single-page app (board.html).
 
 Open (live) and closed (archived) cycles, each with its tasks and fixes in the columns of the markdown
-views, and each item's markdown. Nothing is written and nothing touches git: every request reads the
-state from disk again. A watcher polls the state files and pushes a Server-Sent Event when they change,
+views, and each item's markdown. Every request reads the state from disk again. One thing is written:
+the answer to a queued decision (`POST /api/decision`), recorded and committed as `rite decision answer`
+does — only on a board bound to loopback, and only from the page it served (its token). A watcher polls the state files and pushes a Server-Sent Event when they change,
 so an open page follows `rite finish`, `mark`, `archive`… run elsewhere. Polling by `os.stat`, not
 inotify: stdlib only, the same on every system, and a few dozen stats a second cost nothing.
 """
@@ -14,6 +15,7 @@ import errno
 import json
 import os
 import queue
+import secrets
 import socket
 import sys
 import threading
@@ -22,12 +24,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, gitutil, ops, phase, render_md
+from . import config, decisions as decisionsmod, gitutil, ops, phase, render_md
 from .config import OPEN_FIX_STATUSES
 from .model import Cycle, Project, RiteError, display
 
 PAGE = Path(__file__).resolve().parent / "board.html"
 PING_SECONDS = 15
+TOKEN_MARK = b"__RITE_TOKEN__"
+MAX_BODY = 16 * 1024
 # a port taken (or refused) means "try the next one"; 10048/10013 are their Windows codes
 _PORT_TAKEN = {errno.EADDRINUSE, errno.EACCES, 10048, 10013}
 
@@ -339,6 +343,19 @@ class Board:
                 "path": display(project.root, item.path), "markdown": body, "error": error}
 
     # --- live updates ----------------------------------------------------------
+    def answer(self, folder: str, decision_id: str, answer: str, note: str = "") -> dict:
+        """Answer a queued decision from the page: in this checkout, where `/rite:decide` answers too."""
+        project, cycle = self.find(folder)
+        if not any(d.get("id") == decision_id for d in decisionsmod.load(cycle)):
+            _, there, viewing = self.view(project, cycle)
+            if viewing and any(d.get("id") == decision_id for d in decisionsmod.load(there)):
+                raise PermissionError(f"{decision_id} is in the run's checkout only: land it first "
+                                      f"(`{viewing['land']}`), then answer")
+            raise LookupError(f"{decision_id} is not a decision of cycle {cycle.name}")
+        done = decisionsmod.answer(project, cycle, decision_id, answer=answer, note=note)
+        self.publish({"folders": [folder], "run": [], "cycles": False})
+        return {k: done.get(k) for k in ("id", "item", "answer", "note", "unblocked", "commit")}
+
     def snapshot(self) -> dict[str, tuple]:
         """{folder: fingerprint} — (mtime, size) of the state files and the item files of each cycle."""
         project = self.project()
@@ -427,7 +444,9 @@ class _Handler(BaseHTTPRequestHandler):
         board = self.server.board
         try:
             if url.path in ("/", "/index.html"):
-                self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+                token = getattr(self.server, "token", "") if self._writable() else ""
+                self._send(200, PAGE.read_bytes().replace(TOKEN_MARK, token.encode("ascii")),
+                           "text/html; charset=utf-8")
             elif url.path == "/api/cycles":
                 self._json(200, board.cycles())
             elif url.path == "/api/cycle":
@@ -447,6 +466,66 @@ class _Handler(BaseHTTPRequestHandler):
         except (RiteError, config.ConfigError, OSError, ValueError) as exc:
             # a state file caught mid-write: the page retries
             self._json(503, {"error": str(exc)})
+
+    def _writable(self) -> bool:
+        """Answers are taken only by a board bound to loopback: one open on the network stays read-only."""
+        return self.server.server_address[0] in LOCAL_HOSTS
+
+    def _trusted(self) -> str | None:
+        """Why a write is refused, or None. The token is the page's own: another site's page cannot read
+        it, and its custom header makes the browser ask (a preflight this server never grants) before
+        sending. Host and Origin must be this server's, against DNS rebinding."""
+        if not self._writable():
+            return "this board is not bound to loopback: it is read-only"
+        token = getattr(self.server, "token", "")
+        if not token or not secrets.compare_digest(self.headers.get("X-Rite-Token", ""), token):
+            return "missing or wrong token: answer from the board's own page"
+        port = self.server.server_address[1]
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+        if self.headers.get("Host", "") not in hosts:
+            return "unexpected Host"
+        origin = self.headers.get("Origin")
+        if origin and origin.removeprefix("http://") not in hosts:
+            return "unexpected Origin"
+        return None
+
+    def do_POST(self) -> None:  # noqa: N802
+        url = urlsplit(self.path)
+        if url.path != "/api/decision":
+            self._json(404, {"error": f"not found: {url.path}"})
+            return
+        refused = self._trusted()
+        if refused:
+            self._json(403, {"error": refused})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if not 0 < length <= MAX_BODY or self.headers.get_content_type() != "application/json":
+            self._json(400, {"error": f"a JSON body of at most {MAX_BODY} bytes"})
+            return
+        try:
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError("not an object")
+            fields = {k: str(body.get(k) or "") for k in ("folder", "id", "answer", "note")}
+        except ValueError as exc:
+            self._json(400, {"error": f"bad JSON: {exc}"})
+            return
+        try:
+            done = self.server.board.answer(fields["folder"], fields["id"], fields["answer"], fields["note"])
+        except LookupError as exc:
+            self._json(404, {"error": str(exc.args[0])})
+        except PermissionError as exc:
+            self._json(409, {"error": str(exc)})
+        except RiteError as exc:
+            text = str(exc)
+            self._json(409 if "already answered" in text else 400, {"error": text})
+        except (gitutil.GitError, OSError, config.ConfigError) as exc:
+            self._json(409, {"error": str(exc)})
+        else:
+            self._json(200, done)
 
     def _send(self, code: int, body: bytes, ctype: str) -> None:
         self.send_response(code)
@@ -543,6 +622,7 @@ def serve(root: Path, *, host: str = "127.0.0.1", port: int | None = None, tries
     board = Board(root, poll, show_activity=show_activity or host in LOCAL_HOSTS)
     server = bind(host, 3000 if port is None else port, tries)
     server.board = board
+    server.token = secrets.token_urlsafe(24)
     url = url_of(server)
     server.info = boardproc.identity(root, host=host, port=server.server_address[1], url=url)
     boardproc.register(server.info)

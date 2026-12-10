@@ -1,5 +1,5 @@
 ---
-description: Open a live, read-only board of the Rite cycles in the browser — open and closed cycles, tasks, fixes, each item's markdown
+description: Open a live board of the Rite cycles in the browser — open and closed cycles, tasks, fixes, each item's markdown, queued decisions answered there
 argument-hint: "[--restart] [--port P] [--no-browser]"
 allowed-tools: Bash, Read
 ---
@@ -10,7 +10,8 @@ allowed-tools: Bash, Read
 
 Arguments: `$ARGUMENTS`
 
-Read-only: change nothing, commit nothing. The board is a local web page the user reads; it follows
+This command changes nothing and commits nothing. The board is a local web page the user reads, and
+where they answer the queued decisions (as `/rite:decide` records them); it follows
 every state change by itself, so nothing here re-runs once it is up. One board per repository: a
 board this rite already serves is reused; one an older install started (it serves old code) is
 replaced, on the same port.
