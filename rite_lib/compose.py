@@ -587,6 +587,23 @@ def reentrant(commands: list[str]) -> str | None:
     return None
 
 
+# `grep -c` prints 0 and exits 1 when nothing matches: an absence check written bare fails exactly
+# when it holds, and reopened correct fixes as red again (#38)
+_LAST_COMMAND = re.compile(r"(?:;|&&|\|\|)")
+_GREP_COUNT = re.compile(r"^\s*[ef]?grep\b.*\s(?:-[a-zA-Z]*c[a-zA-Z]*|--count)(?:\s|$)")
+BARE_COUNT_ADVICE = ("grep -c of an absence prints 0 and exits 1 when it holds; "
+                     "write `test \"$(… | grep -c …)\" -eq 0`")
+
+
+def bare_count(command: str) -> bool:
+    """Whether ``command`` ends on a `grep -c` whose exit is the command's own, outside `test`/`[ ]`/`$( )`."""
+    if "$(" in command or "`" in command or "\n" in command.strip():
+        return False
+    last = _LAST_COMMAND.split(command)[-1]
+    stage = last.split("|")[-1]
+    return bool(_GREP_COUNT.match(stage))
+
+
 def _refuse_nested(what: str) -> None:
     if os.environ.get(NESTED):
         raise RiteError(f"a Verification or Evidence block runs `rite {what}`: a block checks the product, "
@@ -917,8 +934,14 @@ def verify(project: Project, fixes: list, *, tail: int = 20, timeout: float | No
         undecided = _undecidable(runs)["cannot_decide"]
         verdict = ("none" if not runs else "undecided" if undecided
                    else "green" if all(r["exit_code"] == 0 for r in runs) else "red")
+        why = found["why"]
+        failed = [r for r in runs if r["exit_code"] != 0]
+        if verdict == "red" and all(r["exit_code"] == 1 and r["output"].strip() == "0" and bare_count(r["command"])
+                                    for r in failed):
+            # the count it failed on may be the absence it checks: not a repair that did not hold (#38)
+            verdict, why = "undecided", f"`{failed[0]['command']}` printed 0 and exited 1: {BARE_COUNT_ADVICE}"
         results.append({"id": fix.id, "path": display(project.root, fix.path), "verdict": verdict,
-                        "why": found["why"], "heading": found["heading"], "commands": runs})
+                        "why": why, "heading": found["heading"], "commands": runs})
     return results
 
 

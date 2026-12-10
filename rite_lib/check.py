@@ -588,6 +588,7 @@ class Checker:
         titles = [*self.p.section_titles("evidence"), *self.p.section_titles("verification")]
         for fix in cycle.fixes:
             self.check_reentrant(fix)
+            self.check_bare_count(fix)
             if fix.status not in OPEN_FIX_STATUSES:
                 continue
             if markdown.first_section(fix.body, titles) is None:
@@ -608,6 +609,16 @@ class Checker:
             if nested:
                 self.warn(fix.path, f"'{found[0]}' runs `rite {nested}`: a block that runs Rite's checks again "
                           "never decides (reproduce and verify leave it undecided); write the product's own command")
+
+    def check_bare_count(self, fix: Item) -> None:
+        """A Verification must exit 0 once fixed: a bare `grep -c` of an absence prints 0 and exits 1
+        exactly when it holds, and reopened correct fixes as red again (#38)."""
+        from . import compose  # compose imports this module
+        found = markdown.first_section(fix.body, self.p.section_titles("verification"))
+        for command in (compose._shell_lines(found[1])[0] if found else []):
+            if compose.bare_count(command):
+                self.warn(fix.path, f"'{found[0]}' ends `{command.splitlines()[0]}` on a bare `grep -c`: "
+                          f"{compose.BARE_COUNT_ADVICE} (verify leaves it undecided)")
 
     def check_unblocked_by(self, fix: Item) -> None:
         """A blocked fix waits on the environment; `unblocked_by` is the only thing that re-checks it."""

@@ -10,6 +10,10 @@ All notable changes to this project are documented here. Versions follow [SemVer
   step, followed by the commit that completes the work, left the first commit's files out of the
   Execution Log. The commits since the item was started that touch its declared `files` are now
   listed too, each with its files, and returned in `earlier_commits` (#39).
+- **A Verification that checks an absence with a bare `grep -c` is no longer red again**: `grep -c`
+  prints 0 and exits 1 when nothing matches, so `verify` judged a correct fix red and `rite run`
+  reopened it. Such a block is now `undecided`, `check` warns on it, and the fix template shows the
+  `test "$(… | grep -c …)" -eq 0` form (#38).
 
 ## [0.40.1] — 2026-12-09
 

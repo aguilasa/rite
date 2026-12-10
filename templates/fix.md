@@ -39,6 +39,8 @@ $
 
 ## {{verification}}
 
-<!-- Command(s) that turn red before the fix and green after it. -->
+<!-- Command(s) that turn red before the fix and green after it: each one exits 0 once fixed.
+An absence is `test "$(… | grep -c …)" -eq 0 && echo ok` (a bare `grep -c` prints 0 and exits 1);
+never grep the cycle's folder, where this fix quotes the old value. -->
 
 ## {{execution_log}}

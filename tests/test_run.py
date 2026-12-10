@@ -171,6 +171,33 @@ class RunTest(unittest.TestCase):
         _, out, _ = self.fx.rite("reproduce", "FIX-ALP-001", "--cycle", "alpha", "--json")
         self.assertTrue(json.loads(out)["fixes"][0]["cannot_decide"])
 
+    def test_a_bare_grep_c_of_an_absence_is_undecided_not_red(self):
+        """`grep -c` prints 0 and exits 1 when nothing matches: correct fixes were reopened (#38)."""
+        self.configure("verify = false\n")
+        self.given(fix_on={"ALP-TASK-01": "low"}, verification="grep -c placeholder notes.md")
+        self.run_cycle()
+        (self.root / "notes.md").write_text("done\n", encoding="utf-8")
+        code, out, _ = self.fx.rite("verify", "--cycle", "alpha", "--json")
+        [fix] = json.loads(out)["fixes"]
+        self.assertEqual((code, fix["verdict"]), (0, "undecided"))
+        self.assertIn("printed 0 and exited 1", fix["why"])
+        _, out, _ = self.fx.rite("check", "--cycle", "alpha", "--json")
+        self.assertTrue(any("bare `grep -c`" in f["message"] for f in json.loads(out)["findings"]))
+        (self.root / "notes.md").write_text("placeholder\n", encoding="utf-8")
+        _, out, _ = self.fx.rite("verify", "--cycle", "alpha", "--json")
+        self.assertEqual(json.loads(out)["fixes"][0]["verdict"], "green")
+
+    def test_an_absence_written_with_test_is_green_and_not_warned(self):
+        self.configure("verify = false\n")
+        self.given(fix_on={"ALP-TASK-01": "low"},
+                   verification='test "$(grep -c placeholder notes.md)" -eq 0 && echo ok')
+        self.run_cycle()
+        (self.root / "notes.md").write_text("done\n", encoding="utf-8")
+        _, out, _ = self.fx.rite("verify", "--cycle", "alpha", "--json")
+        self.assertEqual(json.loads(out)["fixes"][0]["verdict"], "green")
+        _, out, _ = self.fx.rite("check", "--cycle", "alpha", "--json")
+        self.assertFalse(any("grep -c" in f["message"] for f in json.loads(out)["findings"]))
+
     def test_a_check_run_from_inside_a_block_is_refused(self):
         with mock.patch.dict(os.environ, {"RITE_IN_BLOCK": "1"}):
             code, _, err = self.fx.rite("verify", "--cycle", "alpha")

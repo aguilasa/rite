@@ -185,7 +185,9 @@ def fill_fix(repo: Path, item_id: str, path: Path, defect: dict, seen: str) -> N
          f"{defect['title']}: `{command}` prints `{seen}`, expected `{good}`."),
         ("```text\n$\n```", f"```text\n$ {command}\n{seen}\n```"),
         ("## Files\n\n-\n", "## Files\n\n" + "".join(f"- `{f}`\n" for f in defect["files"])),
-        ("<!-- Command(s) that turn red before the fix and green after it. -->",
+        ("<!-- Command(s) that turn red before the fix and green after it: each one exits 0 once fixed.\n"
+         "An absence is `test \"$(… | grep -c …)\" -eq 0 && echo ok` (a bare `grep -c` prints 0 and exits 1);\n"
+         "never grep the cycle's folder, where this fix quotes the old value. -->",
          f"`{command}` prints `{good}`."),
     ]
     for old, new in swaps:
