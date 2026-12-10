@@ -58,6 +58,15 @@ def subject(root: Path, sha: str) -> str:
     return run(root, "show", "-s", "--format=%s", sha).strip()
 
 
+def commits_before(root: Path, sha: str, since: str) -> list[tuple[str, str]]:
+    """[(full sha, subject)] of the ancestors of ``sha`` (itself left out) committed since ``since``,
+    oldest first; empty when ``sha`` has no parent."""
+    if not resolve(root, f"{sha}^"):
+        return []
+    out = run(root, "log", "--reverse", "--format=%H%x09%s", f"--since={since}", f"{sha}^")
+    return [tuple(line.split("\t", 1)) for line in out.splitlines() if "\t" in line]
+
+
 def changed_files(root: Path, sha: str) -> list[tuple[str, str]]:
     """[(status, path)] touched by a commit; renames reported as 'R old -> new'."""
     out = run(root, "show", "--name-status", "--format=", "--no-color", sha)

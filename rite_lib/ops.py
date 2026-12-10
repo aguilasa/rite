@@ -497,6 +497,11 @@ def close(project: Project, cycle: Cycle, item: Item, *, sha: str | None = None,
            f"  - Files (`{git_c} show --name-status {short}`):"]
     log += [f"    - `{st} {p}`" for st, p in files] or ["    - *(none)*"]
     declared = _declared_files(item)
+    earlier = _earlier_commits(root, cycle, item, full, declared)
+    for e in earlier:
+        log.append(f"  - Earlier commit `{e['commit']}` ({e['date']}): {e['subject']} — "
+                   f"`{git_c} show --name-status {e['commit']}`:")
+        log += [f"    - `{st} {p}`" for st, p in e["files"]]
     # the item's document and the cycle's state and views: what Rite itself writes during the work
     exempt = {display(root, p) for p in (item.path, cycle.progress_state_path, cycle.fixes_state_path,
                                          cycle.progress_path, cycle.fixes_path)}
@@ -516,7 +521,30 @@ def close(project: Project, cycle: Cycle, item: Item, *, sha: str | None = None,
     _write_item(item, updates, "\n".join(log), project.section_titles("execution_log"))
     result = _finish(project, cycle, [item.path], bookkeeping_message(project, "close", item.id, cycle=cycle), commit)
     return {"id": item.id, "repo": project.repo_of(item), "done_on": date, "done_commit": short, "work_subject": subj,
-            "outside_files": outside, "amended_files": amended, **result}
+            "outside_files": outside, "amended_files": amended,
+            "earlier_commits": [{**e, "files": [f"{st} {p}" for st, p in e["files"]]} for e in earlier], **result}
+
+
+def _earlier_commits(root: Path, cycle: Cycle, item: Item, full: str, declared: list[str]) -> list[dict]:
+    """The commits of the same work before its done commit: since the item was started, touching its
+    declared `files`, neither bookkeeping nor another item's work commit. A step interrupted after a WIP
+    commit left part of the work there, and the record listed only the last commit (#39). Without
+    declared files nothing tells this work from the rest, so none are listed."""
+    since = item.fields.get("started_at")
+    if not declared or not since:
+        return []
+    others = [str(i.fields.get("done_commit") or "") for i in [*cycle.tasks, *cycle.fixes] if i.id != item.id]
+    others = [o for o in others if o and o != NO_COMMIT]
+    out = []
+    for sha, subj in gitutil.commits_before(root, full, str(since)):
+        if is_bookkeeping(subj) or any(sha.startswith(o) for o in others):
+            continue
+        files = gitutil.changed_files(root, sha)
+        if len(_outside_declared(declared, files, set())) == len(files):
+            continue  # touches none of the declared files
+        out.append({"commit": gitutil.short(root, sha), "date": gitutil.commit_date(root, sha),
+                    "subject": subj, "files": files})
+    return out
 
 
 def _resume_close(project: Project, cycle: Cycle, item: Item, sha: str | None, no_repo: bool) -> dict | None:

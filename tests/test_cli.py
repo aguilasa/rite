@@ -188,6 +188,39 @@ class LoopTest(FixtureCase):
         text = path.read_text(encoding="utf-8")
         self.assertIn("  - **No files declared** — the work commit changed:\n    - `src/b.py`", text)
 
+    def test_close_lists_the_earlier_commits_of_the_same_work(self):
+        # a WIP commit left by an interrupted step, then the commit that completes the work (#39)
+        path = self.root / "docs/rite/cycles/alpha/01-harness.md"
+        self.ok("set", "ALP-TASK-01", "--files", "src/a.py", "--files", "src/b.py")
+        self.ok("mark", "ALP-TASK-01", "in-progress")
+        wip = self.fx.work_commit("src/a.py", "a\n", "wip: harness")
+        self.fx.work_commit("src/other.py", "o\n", "feat: unrelated")
+        self.fx.work_commit("src/b.py", "b\n", "feat: harness")
+        res = self.js("close", "ALP-TASK-01")
+        self.assertEqual([e["commit"] for e in res["earlier_commits"]], [wip])
+        self.assertEqual(res["earlier_commits"][0]["files"], ["A src/a.py"])
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(f"  - Earlier commit `{wip}`", text)
+        self.assertIn(f": wip: harness — `git show --name-status {wip}`:\n    - `A src/a.py`", text)
+        self.assertNotIn("unrelated", text)
+
+    def test_close_leaves_out_another_items_work_commit_and_items_without_files(self):
+        self.ok("set", "ALP-TASK-01", "--files", "src/a.py")
+        self.ok("set", "ALP-TASK-02", "--files", "src/a.py")
+        self.ok("mark", "ALP-TASK-01", "in-progress")
+        self.ok("mark", "ALP-TASK-02", "in-progress")
+        self.fx.work_commit("src/a.py", "a\n", "feat: two")
+        self.assertEqual(self.js("close", "ALP-TASK-02")["earlier_commits"], [])
+        self.fx.work_commit("src/a.py", "a2\n", "feat: one")
+        self.assertEqual(self.js("close", "ALP-TASK-01")["earlier_commits"], [])
+        fix = self.js("new-fix", "--cycle", "alpha", "--origin", "ALP-TASK-01", "--title", "t", "--severity", "low")
+        self.fx.git("add", "-A")
+        self.fx.git("commit", "-q", "-m", "chore: fix item")
+        self.ok("mark", fix["id"], "in-progress")
+        self.fx.work_commit("src/a.py", "a3\n", "wip: fix")
+        self.fx.work_commit("src/a.py", "a4\n", "fix: a")
+        self.assertEqual(self.js("close", fix["id"])["earlier_commits"], [])
+
     def test_close_amend_files_adds_the_paths_outside_the_declared_ones(self):
         path = self.root / "docs/rite/cycles/alpha/01-harness.md"
         set_fields(path, {"files": ["src/*.py"]})

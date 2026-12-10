@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **`finish` records the earlier commits of the same work**: a WIP commit left by an interrupted
+  step, followed by the commit that completes the work, left the first commit's files out of the
+  Execution Log. The commits since the item was started that touch its declared `files` are now
+  listed too, each with its files, and returned in `earlier_commits` (#39).
+
 ## [0.40.1] — 2026-12-09
 
 ### Fixed
