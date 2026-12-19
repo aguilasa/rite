@@ -290,6 +290,16 @@ def cmd_set(project: Project, args) -> int:
     return EXIT_OK
 
 
+def cmd_retitle(project: Project, args) -> int:
+    cycle, item = _item(project, args, args.id)
+    res = ops.retitle(project, cycle, item, title=args.title, reason=args.reason or "", commit=not args.no_commit)
+    text = _result_text("retitled", res) + '\n  title: "%s" -> "%s"' % (res["old_title"], res["title"])
+    if not res["heading"]:
+        text += f"\n  no '# {item.id} — …' heading in {res['file']}: its body was left as it is"
+    _emit(args, res, text)
+    return EXIT_OK
+
+
 def cmd_set_cycle(project: Project, args) -> int:
     cycle = project.resolve_cycle(args.cycle)
     updates: dict = {}
@@ -1112,6 +1122,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--depends-on", action="append",
                    help="item IDs of the cycle, replacing the list (repeat or comma-separate; '' empties)")
     s.set_defaults(fn=cmd_set)
+
+    s = sub.add_parser("retitle", parents=[common],
+                       help="give a task or fix a new title: its state, its heading and the views")
+    s.add_argument("id")
+    s.add_argument("--title", required=True)
+    s.add_argument("--reason", help="why, recorded in the Execution Log (the decision that moved the scope)")
+    s.add_argument("--no-commit", action="store_true")
+    s.set_defaults(fn=cmd_retitle)
 
     s = sub.add_parser("set-cycle", parents=[common], help="set a cycle's order, ticket, plan, pitfalls file or seq")
     s.add_argument("--order", action="append", help="task IDs in execution order (repeat or comma-separate)")

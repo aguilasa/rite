@@ -709,6 +709,33 @@ def mark_stale(project: Project, cycle: Cycle, item: Item, *, reason: str, commi
     return {"id": item.id, "status": "stale", **result}
 
 
+def retitle(project: Project, cycle: Cycle, item: Item, *, title: str, reason: str = "",
+            commit: bool = True) -> dict:
+    """Give an item a new title where it is kept: its state entry, its `# <ID> — <title>` heading and
+    the views. A decision that moves part of a task's scope leaves the old title promising it (#41).
+    The file keeps its name: the ID is the item's identity, and links to the file keep working."""
+    title = " ".join(title.split())
+    old = item.title
+    if not title:
+        raise RiteError("retitle needs a non-empty --title")
+    if title == old:
+        raise RiteError(f"{item.id} is already titled {title!r}")
+    text = item.path.read_text(encoding="utf-8")
+    heading = re.compile(rf"(?m)^#[ \t]+{re.escape(item.id)}[ \t]+—[ \t]+.*$")
+    found = heading.search(text)
+    if found:
+        item.path.write_text(text[:found.start()] + f"# {item.id} — {title}" + text[found.end():],
+                             encoding="utf-8", newline="\n")
+        item._md = None
+    today = dt.date.today().isoformat()
+    line = f'- **Retitled** ({today}): "{old}" → "{title}"' + (f" — {reason.strip()}" if reason.strip() else "")
+    _write_item(item, {"title": title}, line, project.section_titles("execution_log"))
+    result = _finish(project, cycle, [item.path], bookkeeping_message(project, "retitle", item.id, cycle=cycle),
+                     commit)
+    return {"id": item.id, "old_title": old, "title": title, "heading": bool(found),
+            "file": display(project.root, item.path), **result}
+
+
 def defer(project: Project, cycle: Cycle, item: Item, *, reason: str, tracked_in: str = "",
           commit: bool = True) -> dict:
     """Close a fix that is real and still there, left out of the cycle by the user's decision.

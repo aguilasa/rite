@@ -4,6 +4,12 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ## [Unreleased]
 
+### Added
+
+- **`rite retitle <ID> --title "…" [--reason "…"]`**: a task or fix gets a new title in its state, its
+  `# <ID> — <title>` heading and the views, recorded in its Execution Log. A decision that moves part
+  of a task's scope no longer leaves the old title promising it; the file keeps its name (#41).
+
 ### Changed
 
 - **The board's filters list every value**: Type (the project's `[vocab].task_types`, in order),

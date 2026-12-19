@@ -188,6 +188,32 @@ class LoopTest(FixtureCase):
         text = path.read_text(encoding="utf-8")
         self.assertIn("  - **No files declared** — the work commit changed:\n    - `src/b.py`", text)
 
+    def test_retitle_changes_the_state_the_heading_and_the_views(self):
+        # a decision moved part of the task's scope: the old title promised it (#41)
+        cyc = self.root / "docs/rite/cycles/alpha"
+        res = self.js("retitle", "ALP-TASK-01", "--title", "Harness  for S-2 only", "--reason", "DEC-ALP-001")
+        self.assertEqual((res["old_title"], res["title"], res["heading"]), ("Harness", "Harness for S-2 only", True))
+        state = json.loads((cyc / "progress.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["tasks"][0]["title"], "Harness for S-2 only")
+        text = (cyc / "01-harness.md").read_text(encoding="utf-8")  # the file keeps its name
+        self.assertIn("\n# ALP-TASK-01 — Harness for S-2 only\n", text)
+        self.assertNotIn("# ALP-TASK-01 — Harness\n", text)
+        self.assertRegex(text, r'- \*\*Retitled\*\* \(\d{4}-\d{2}-\d{2}\): "Harness" → "Harness for S-2 only" — DEC-ALP-001')
+        self.assertIn("Harness for S-2 only", (cyc / "progress.md").read_text(encoding="utf-8"))
+        self.assertEqual(self.log(1), ["chore(rite): retitle ALP-TASK-01"])
+        self.assertEqual(self.check_errors("--cycle", "alpha"), [])
+
+    def test_retitle_a_fix_and_refuse_an_empty_or_unchanged_title(self):
+        fix = self.js("new-fix", "--cycle", "alpha", "--origin", "ALP-TASK-01", "--title", "Broken", "--severity", "low")
+        res = self.js("retitle", fix["id"], "--title", "Broken on S-2", "--no-commit")
+        self.assertIsNone(res["commit"])
+        self.assertIn(f"# {fix['id']} — Broken on S-2", (self.root / res["file"]).read_text(encoding="utf-8"))
+        self.assertIn("Broken on S-2", (self.root / "docs/rite/cycles/alpha/fixes.md").read_text(encoding="utf-8"))
+        for title, why in (("  ", "non-empty"), ("Broken on S-2", "already titled")):
+            code, _, err = self.fx.rite("retitle", fix["id"], "--title", title)
+            self.assertEqual(code, 1)
+            self.assertIn(why, err)
+
     def test_close_lists_the_earlier_commits_of_the_same_work(self):
         # a WIP commit left by an interrupted step, then the commit that completes the work (#39)
         path = self.root / "docs/rite/cycles/alpha/01-harness.md"
