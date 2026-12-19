@@ -247,6 +247,69 @@ class LoopTest(FixtureCase):
         self.fx.work_commit("src/a.py", "a4\n", "fix: a")
         self.assertEqual(self.js("close", fix["id"])["earlier_commits"], [])
 
+    def _two_on_one_file(self) -> tuple[str, str]:
+        """ALP-TASK-01 and ALP-TASK-02 on one file, both in progress; 02's WIP lands, then 01's work."""
+        self.ok("set", "ALP-TASK-01", "--files", "src/a.py")
+        self.ok("set", "ALP-TASK-02", "--files", "src/a.py")
+        self.ok("mark", "ALP-TASK-01", "in-progress")
+        self.ok("mark", "ALP-TASK-02", "in-progress")
+        wip = self.fx.work_commit("src/a.py", "two\n", "wip: two")
+        done = self.fx.work_commit("src/a.py", "one\n", "feat: one")
+        return wip, done
+
+    def test_close_does_not_claim_a_commit_made_while_another_item_on_its_files_was_in_progress(self):
+        # 01 finished first and took 02's WIP as its own earlier commit (#40)
+        wip, _ = self._two_on_one_file()
+        res = self.js("close", "ALP-TASK-01")
+        self.assertEqual(res["earlier_commits"], [])
+        self.assertEqual([(e["commit"], e["while"]) for e in res["shared_commits"]], [(wip, ["ALP-TASK-02"])])
+        text = (self.root / "docs/rite/cycles/alpha/01-harness.md").read_text(encoding="utf-8")
+        self.assertIn(f"  - Commit on the same files while ALP-TASK-02 was in progress `{wip}`", text)
+        self.assertNotIn("Earlier commit", text)
+
+    def test_close_follows_the_refs_trailer_of_an_earlier_commit(self):
+        self.ok("set", "ALP-TASK-01", "--files", "src/a.py")
+        self.ok("mark", "ALP-TASK-01", "in-progress")
+
+        def commit(rel: str, message: str) -> str:
+            write(self.root / rel, message + "\n")
+            self.fx.git("add", "--", rel)
+            self.fx.git("commit", "-q", "-m", message)
+            return self.fx.git("rev-parse", "--short", "HEAD").strip()
+
+        commit("src/a.py", "feat: theirs\n\nRefs: ALP-TASK-02")
+        mine = commit("src/z.py", "wip: mine, outside its files\n\nRefs: ALP-TASK-01")
+        self.fx.work_commit("src/a.py", "done\n", "feat: harness")
+        res = self.js("close", "ALP-TASK-01")
+        self.assertEqual([e["commit"] for e in res["earlier_commits"]], [mine])
+        self.assertEqual(res["shared_commits"], [])
+
+    def test_rebind_relog_rewrites_the_earlier_lines_of_a_finished_item(self):
+        wip, done = self._two_on_one_file()
+        self.ok("close", "ALP-TASK-01")
+        path = self.root / "docs/rite/cycles/alpha/01-harness.md"
+        # what `finish` wrote before #40
+        text = path.read_text(encoding="utf-8")
+        shared = f"  - Commit on the same files while ALP-TASK-02 was in progress `{wip}`"
+        path.write_text(text.replace(shared, f"  - Earlier commit `{wip}`"), encoding="utf-8")
+        self.fx.git("commit", "-q", "-am", "chore: an old log")
+        res = self.js("rebind", "ALP-TASK-01", "--sha", done, "--relog")
+        self.assertTrue(res["relogged"]["changed"])
+        self.assertEqual(res["done_commit"], done)
+        self.assertEqual(self.log(1), ["chore(rite): relog ALP-TASK-01"])
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(shared, text)
+        self.assertNotIn("Earlier commit", text)
+        self.assertRegex(text, r"- \*\*Relogged\*\* \(\d{4}-\d{2}-\d{2}\): earlier commits of `\w+` recomputed — "
+                               r"0 earlier, 1 shared")
+        self.assertEqual(fields(path)["reviewed_on"], "pending")
+        again = self.js("rebind", "ALP-TASK-01", "--sha", done, "--relog")
+        self.assertEqual((again["relogged"]["changed"], again["commit"]), (False, None))
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+        code, _, err = self.fx.rite("rebind", "ALP-TASK-01", "--sha", done)
+        self.assertEqual(code, 1)
+        self.assertIn("already points at", err)
+
     def test_close_amend_files_adds_the_paths_outside_the_declared_ones(self):
         path = self.root / "docs/rite/cycles/alpha/01-harness.md"
         set_fields(path, {"files": ["src/*.py"]})

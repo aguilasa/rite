@@ -58,13 +58,19 @@ def subject(root: Path, sha: str) -> str:
     return run(root, "show", "-s", "--format=%s", sha).strip()
 
 
-def commits_before(root: Path, sha: str, since: str) -> list[tuple[str, str]]:
-    """[(full sha, subject)] of the ancestors of ``sha`` (itself left out) committed since ``since``,
-    oldest first; empty when ``sha`` has no parent."""
+def commits_before(root: Path, sha: str, since: str) -> list[tuple[str, str, str]]:
+    """[(full sha, committer time ISO 8601, subject)] of the ancestors of ``sha`` (itself left out)
+    committed since ``since``, oldest first; empty when ``sha`` has no parent."""
     if not resolve(root, f"{sha}^"):
         return []
-    out = run(root, "log", "--reverse", "--format=%H%x09%s", f"--since={since}", f"{sha}^")
-    return [tuple(line.split("\t", 1)) for line in out.splitlines() if "\t" in line]
+    out = run(root, "log", "--reverse", "--format=%H%x09%cI%x09%s", f"--since={since}", f"{sha}^")
+    return [tuple(line.split("\t", 2)) for line in out.splitlines() if line.count("\t") >= 2]
+
+
+def refs_of(root: Path, sha: str) -> list[str]:
+    """The values of the commit's `Refs:` trailers, in order."""
+    out = run(root, "show", "-s", "--format=%(trailers:key=Refs,valueonly,separator=%x0A)", sha)
+    return [v.strip() for v in out.splitlines() if v.strip()]
 
 
 def changed_files(root: Path, sha: str) -> list[tuple[str, str]]:

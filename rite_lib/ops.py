@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import os
 import re
@@ -497,11 +498,8 @@ def close(project: Project, cycle: Cycle, item: Item, *, sha: str | None = None,
            f"  - Files (`{git_c} show --name-status {short}`):"]
     log += [f"    - `{st} {p}`" for st, p in files] or ["    - *(none)*"]
     declared = _declared_files(item)
-    earlier = _earlier_commits(root, cycle, item, full, declared)
-    for e in earlier:
-        log.append(f"  - Earlier commit `{e['commit']}` ({e['date']}): {e['subject']} — "
-                   f"`{git_c} show --name-status {e['commit']}`:")
-        log += [f"    - `{st} {p}`" for st, p in e["files"]]
+    earlier, shared = _earlier_commits(root, cycle, item, full, declared)
+    log += _earlier_lines(earlier, shared, git_c)
     # the item's document and the cycle's state and views: what Rite itself writes during the work
     exempt = {display(root, p) for p in (item.path, cycle.progress_state_path, cycle.fixes_state_path,
                                          cycle.progress_path, cycle.fixes_path)}
@@ -522,29 +520,96 @@ def close(project: Project, cycle: Cycle, item: Item, *, sha: str | None = None,
     result = _finish(project, cycle, [item.path], bookkeeping_message(project, "close", item.id, cycle=cycle), commit)
     return {"id": item.id, "repo": project.repo_of(item), "done_on": date, "done_commit": short, "work_subject": subj,
             "outside_files": outside, "amended_files": amended,
-            "earlier_commits": [{**e, "files": [f"{st} {p}" for st, p in e["files"]]} for e in earlier], **result}
+            **_earlier_json(earlier, shared), **result}
 
 
-def _earlier_commits(root: Path, cycle: Cycle, item: Item, full: str, declared: list[str]) -> list[dict]:
-    """The commits of the same work before its done commit: since the item was started, touching its
-    declared `files`, neither bookkeeping nor another item's work commit. A step interrupted after a WIP
-    commit left part of the work there, and the record listed only the last commit (#39). Without
-    declared files nothing tells this work from the rest, so none are listed."""
+def _earlier_commits(root: Path, cycle: Cycle, item: Item, full: str,
+                     declared: list[str]) -> tuple[list[dict], list[dict]]:
+    """(earlier, shared): the commits before the done commit, since the item was started, that are its
+    work, and those it cannot tell from another item's. A step interrupted after a WIP commit left part
+    of the work there, and the record listed only the last commit (#39).
+
+    Neither bookkeeping nor another item's done commit counts. A `Refs:` trailer decides when there is
+    one: naming this item, the commit is its work whatever it touches; naming another item of the cycle,
+    it is not. With no trailer (a repository outside the root gets none) a commit counts when it touches
+    a declared file — and goes to ``shared`` when another item declaring a file it touches was in
+    progress when it was made: two items on one file cannot be told apart by the file (#40). Without
+    declared files nothing tells this work from the rest, so only a trailer can name a commit."""
     since = item.fields.get("started_at")
-    if not declared or not since:
-        return []
-    others = [str(i.fields.get("done_commit") or "") for i in [*cycle.tasks, *cycle.fixes] if i.id != item.id]
-    others = [o for o in others if o and o != NO_COMMIT]
-    out = []
-    for sha, subj in gitutil.commits_before(root, full, str(since)):
-        if is_bookkeeping(subj) or any(sha.startswith(o) for o in others):
+    if not since:
+        return [], []
+    others = [i for i in [*cycle.tasks, *cycle.fixes] if i.id != item.id]
+    other_ids = {i.id for i in others}
+    done = [str(i.fields.get("done_commit") or "") for i in others]
+    done = [d for d in done if d and d != NO_COMMIT]
+    earlier: list[dict] = []
+    shared: list[dict] = []
+    for sha, when, subj in gitutil.commits_before(root, full, str(since)):
+        if is_bookkeeping(subj) or any(sha.startswith(d) for d in done):
             continue
+        refs = gitutil.refs_of(root, sha)
         files = gitutil.changed_files(root, sha)
+        entry = {"commit": gitutil.short(root, sha), "date": gitutil.commit_date(root, sha),
+                 "subject": subj, "files": files}
+        if item.id in refs:
+            earlier.append(entry)
+            continue
+        if other_ids.intersection(refs) or not declared:
+            continue
         if len(_outside_declared(declared, files, set())) == len(files):
             continue  # touches none of the declared files
-        out.append({"commit": gitutil.short(root, sha), "date": gitutil.commit_date(root, sha),
-                    "subject": subj, "files": files})
-    return out
+        busy = [o.id for o in others if _in_progress(root, o, when)
+                and _declared_files(o) and len(_outside_declared(_declared_files(o), files, set())) < len(files)]
+        if busy:
+            shared.append({**entry, "while": busy})
+        else:
+            earlier.append(entry)
+    return earlier, shared
+
+
+def _instant(value) -> dt.datetime | None:
+    try:
+        moment = dt.datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.astimezone()
+
+
+def _in_progress(root: Path, item: Item, when: str) -> bool:
+    """Whether ``item`` was under way at ``when``: started, and not yet finished — `finished_at`, else
+    the time of its done commit. An item never started was not; one closed with no time known is left
+    out rather than guessed."""
+    at, start = _instant(when), _instant(item.fields.get("started_at"))
+    if at is None or start is None or at < start:
+        return False
+    end = _instant(item.fields.get("finished_at"))
+    commit = str(item.fields.get("done_commit") or "")
+    if end is None and commit and commit != NO_COMMIT:
+        with contextlib.suppress(gitutil.GitError):
+            end = _instant(gitutil.commit_time(root, commit))
+    if end is None:
+        return item.status not in ("done", *CLOSED_FIX_STATUSES, "skipped")
+    return at < end
+
+
+def _earlier_lines(earlier: list[dict], shared: list[dict], git_c: str) -> list[str]:
+    """The Execution Log lines of a close's earlier and shared commits, each with its files."""
+    lines = []
+    for e in earlier:
+        lines.append(f"  - Earlier commit `{e['commit']}` ({e['date']}): {e['subject']} — "
+                     f"`{git_c} show --name-status {e['commit']}`:")
+        lines += [f"    - `{st} {p}`" for st, p in e["files"]]
+    for e in shared:
+        lines.append(f"  - Commit on the same files while {', '.join(e['while'])} "
+                     f"{'was' if len(e['while']) == 1 else 'were'} in progress `{e['commit']}` ({e['date']}): "
+                     f"{e['subject']} — `{git_c} show --name-status {e['commit']}`:")
+        lines += [f"    - `{st} {p}`" for st, p in e["files"]]
+    return lines
+
+
+def _earlier_json(earlier: list[dict], shared: list[dict]) -> dict:
+    flat = lambda e: {**e, "files": [f"{st} {p}" for st, p in e["files"]]}  # noqa: E731
+    return {"earlier_commits": [flat(e) for e in earlier], "shared_commits": [flat(e) for e in shared]}
 
 
 def _resume_close(project: Project, cycle: Cycle, item: Item, sha: str | None, no_repo: bool) -> dict | None:
@@ -846,7 +911,7 @@ def delete_item(project: Project, cycle: Cycle, item: Item, *, reason: str, deta
 
 
 def rebind(project: Project, cycle: Cycle, item: Item, *, sha: str, commit: bool = True,
-           repo: str | None = None) -> dict:
+           repo: str | None = None, relog: bool = False) -> dict:
     """Point a closed item at its work commit again after a squash or rebase rewrote that commit, or
     at a commit of another repository when it was recorded in the wrong one (#36).
 
@@ -854,6 +919,9 @@ def rebind(project: Project, cycle: Cycle, item: Item, *, sha: str, commit: bool
     Why not close again: closing reopens the review and repeats the Execution Log entry for work that
     did not change. ``repo`` names where the commit is (`.` Rite's own repository); without it, a commit
     the item's repository lacks is looked for in Rite's, as `finish` does.
+
+    ``relog`` recomputes the earlier and shared commits of the item's last `**Closed**` entry with the
+    rule `finish` follows now (#40); with ``sha`` the commit already recorded, that is all it does.
     """
     if item.status not in ("done", "stale"):
         raise RiteError(f"{item.id} has status {item.status!r}; rebind is for done or stale items")
@@ -882,7 +950,8 @@ def rebind(project: Project, cycle: Cycle, item: Item, *, sha: str, commit: bool
     old = item.fields.get("done_commit")
     short = gitutil.short(root, full)
     new_repo = repo if repo is not None else old_repo
-    if str(old) == short and new_repo == old_repo:
+    rebinding = str(old) != short or new_repo != old_repo
+    if not rebinding and not relog:
         raise RiteError(f"{item.id} already points at {short}")
     warnings = []
     declared = _declared_files(item)
@@ -894,11 +963,63 @@ def rebind(project: Project, cycle: Cycle, item: Item, *, sha: str, commit: bool
     if new_repo != old_repo:
         updates["repo"] = new_repo
     today = dt.date.today().isoformat()
-    log = f"- **Rebound** ({today}): done_commit `{old}` -> `{short}`: {subj}"
-    if new_repo != old_repo:
-        log += f"\n  - **Repository** — `{old_repo}` -> `{new_repo}`"
-    _write_item(item, updates, log, project.section_titles("execution_log"))
-    result = _finish(project, cycle, [item.path], bookkeeping_message(project, "rebind", item.id, cycle=cycle),
+    lines = []
+    if rebinding:
+        lines.append(f"- **Rebound** ({today}): done_commit `{old}` -> `{short}`: {subj}")
+        if new_repo != old_repo:
+            lines.append(f"  - **Repository** — `{old_repo}` -> `{new_repo}`")
+    relogged = None
+    if relog:
+        label = None if new_repo == "." else str(project.cfg["repos"].get(new_repo, new_repo))
+        relogged = _relog(cycle, item, root, full, f"git -C {label}" if label else "git")
+        if relogged["changed"]:
+            lines.append(f"- **Relogged** ({today}): earlier commits of `{short}` recomputed — "
+                         f"{len(relogged['earlier_commits'])} earlier, {len(relogged['shared_commits'])} shared")
+    info = {"id": item.id, "old_commit": old, "done_commit": short, "work_subject": subj,
+            "old_repo": old_repo, "repo": new_repo, "warnings": warnings, "relogged": relogged}
+    if not lines:  # relog only, and the log already says what the rule gives: nothing to write
+        return {**info, "commit": None, "message": None, "local": cycle.local, "files": [], "unpinned": []}
+    _write_item(item, updates if rebinding else {}, "\n".join(lines), project.section_titles("execution_log"))
+    verb = "rebind" if rebinding else "relog"
+    result = _finish(project, cycle, [item.path], bookkeeping_message(project, verb, item.id, cycle=cycle),
                      commit)
-    return {"id": item.id, "old_commit": old, "done_commit": short, "work_subject": subj,
-            "old_repo": old_repo, "repo": new_repo, "warnings": warnings, **result}
+    return {**info, **result}
+
+
+_EARLIER_LINE = re.compile(r"^  - (Earlier commit |Commit on the same files while )")
+
+
+def _relog(cycle: Cycle, item: Item, root: Path, full: str, git_c: str) -> dict:
+    """Rewrite the earlier and shared commit lines of the item's last `**Closed**` entry (#40). Only
+    those lines and their file lists change; the rest of the entry and of the log stays as written."""
+    lines = item.path.read_text(encoding="utf-8").split("\n")
+    closed = [n for n, line in enumerate(lines) if line.startswith("- **Closed**")]
+    if not closed:
+        raise RiteError(f"{item.id} has no '- **Closed**' entry in its Execution Log: nothing to relog")
+    start = closed[-1]
+    end = start + 1
+    while end < len(lines) and lines[end].startswith("  "):
+        end += 1
+    entry = lines[start + 1:end]
+    kept, at, n = [], None, 0
+    while n < len(entry):
+        if _EARLIER_LINE.match(entry[n]):
+            at = len(kept) if at is None else at
+            n += 1
+            while n < len(entry) and entry[n].startswith("    "):
+                n += 1
+            continue
+        kept.append(entry[n])
+        n += 1
+    if at is None:  # after the work commit's file list, where `finish` puts them
+        at = next((k for k, line in enumerate(kept) if line.startswith("  - Files")), None)
+        at = len(kept) if at is None else at + 1
+        while at < len(kept) and kept[at].startswith("    "):
+            at += 1
+    earlier, shared = _earlier_commits(root, cycle, item, full, _declared_files(item))
+    new_entry = kept[:at] + _earlier_lines(earlier, shared, git_c) + kept[at:]
+    changed = new_entry != entry
+    if changed:
+        item.path.write_text("\n".join(lines[:start + 1] + new_entry + lines[end:]), encoding="utf-8", newline="\n")
+        item._md = None
+    return {"changed": changed, **_earlier_json(earlier, shared)}

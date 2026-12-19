@@ -17,6 +17,15 @@ All notable changes to this project are documented here. Versions follow [SemVer
   not only those some item of the cycle has; a value no item has shows 0, dimmed. Task and fix
   statuses are told apart: the task filter no longer offers `stale` or `deferred`.
 
+### Fixed
+
+- **`finish` no longer claims another item's commits as its earlier commits**: an item that finished
+  while another item on the same files was still in progress listed that item's WIP commits as its own.
+  A `Refs:` trailer now decides when a commit has one; with none (a repository outside the root gets
+  none), a commit made while another item declaring a file it touches was in progress goes on its own
+  line, **Commit on the same files while … was in progress**, and into `shared_commits`.
+  `rite rebind <ID> --sha <done_commit> --relog` rewrites those lines of an item already finished (#40).
+
 ## [0.41.0] — 2026-12-10
 
 ### Added
