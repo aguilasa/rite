@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **The board's filters list every value**: Type (the project's `[vocab].task_types`, in order),
+  Status and Review of the tasks, Severity and Status of the fixes show every value they can take,
+  not only those some item of the cycle has; a value no item has shows 0, dimmed. Task and fix
+  statuses are told apart: the task filter no longer offers `stale` or `deferred`.
+
 ## [0.41.0] — 2026-12-10
 
 ### Added

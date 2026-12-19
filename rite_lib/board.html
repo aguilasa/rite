@@ -285,7 +285,8 @@
           <span class="small fw-semibold filter-label">{{ f.label }}</span>
           <template v-if="f.kind === 'set'">
             <button v-for="o in facets[f.key]" :key="o.value" type="button" class="btn btn-sm py-0"
-                    :class="current[f.key].includes(o.value) ? 'btn-primary' : 'btn-outline-secondary'"
+                    :class="[current[f.key].includes(o.value) ? 'btn-primary' : 'btn-outline-secondary',
+                             { 'opacity-50': !o.count && !current[f.key].includes(o.value) }]"
                     @click="toggle(f.key, o.value)">
               {{ o.value === '' ? '—' : o.value }} <span class="badge rounded-pill text-bg-light ms-1">{{ o.count }}</span>
             </button>
@@ -528,15 +529,19 @@
         const tab = this.route.tab;
         return this.cycle ? sortRows(this.filtered(tab), this.sort[tab], tab, this.cycle.phases) : [];
       },
-      // the values each field of the active tab takes, counted over all its rows — so a chip does not
+      // the values each field of the active tab takes (its vocabulary, then what the rows hold), counted over
+      // all its rows — so a chip does not
       // vanish when filtered out; a selected value no row has any more stays, with 0
       facets() {
         const out = {};
         const all = this.cycle ? this.cycle[this.route.tab] : [];
         for (const f of FIELDS[this.route.tab].filter(f => f.kind === 'set')) {
-          const counts = new Map(this.current[f.key].map(v => [v, 0]));
+          // every value the vocabulary allows comes first, with 0 when no row has it
+          const vocab = ((this.cycle && this.cycle.vocab && this.cycle.vocab[this.route.tab]) || {})[f.key] || [];
+          const counts = new Map([...vocab, ...this.current[f.key]].map(v => [v, 0]));
           for (const row of all) counts.set(value(row[f.key]), (counts.get(value(row[f.key])) || 0) + 1);
-          out[f.key] = sortValues([...counts.keys()], f.order).map(v => ({ value: v, count: counts.get(v) }));
+          const order = vocab.length ? vocab : f.order;
+          out[f.key] = sortValues([...counts.keys()], order).map(v => ({ value: v, count: counts.get(v) }));
         }
         return out;
       },

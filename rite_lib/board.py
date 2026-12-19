@@ -25,7 +25,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import config, decisions as decisionsmod, gitutil, ops, phase, render_md
-from .config import OPEN_FIX_STATUSES
+from .config import FIX_STATUSES, OPEN_FIX_STATUSES, SEVERITIES, TASK_STATUSES
 from .model import Cycle, Project, RiteError, display
 
 PAGE = Path(__file__).resolve().parent / "board.html"
@@ -208,6 +208,10 @@ class Board:
         fixes = [{k: f.fields.get(k) for k in FIX_COLUMNS} for f in cycle.fixes]
         return {"name": cycle.name, "prefix": cycle.prefix, "folder": folder, "archived": cycle.archived,
                 "phases": phase.phases(cycle), "tasks": tasks, "fixes": fixes, "viewing": viewing,
+                # every value a filter can take, also those no item of this cycle has yet
+                "vocab": {"tasks": {"type": [str(t) for t in project.cfg["vocab"]["task_types"]],
+                                    "status": list(TASK_STATUSES), "review": list(render_md.REVIEW_STATES)},
+                          "fixes": {"severity": list(SEVERITIES), "status": list(FIX_STATUSES)}},
                 # the queue is answered here, and a run reads the answers when it starts again
                 "decisions": self.decisions(mine) or self.decisions(cycle), "run": self.run_now(project, cycle)}
 

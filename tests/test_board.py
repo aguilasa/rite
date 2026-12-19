@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 
 from fixtures import Fixture, fields, write
-from rite_lib import board
+from rite_lib import board, config
 from rite_lib.model import RiteError
 
 
@@ -111,6 +111,19 @@ class BoardTest(unittest.TestCase):
         self.assertIsNone(data["tasks"][0]["review"])  # pending: nothing to review yet
         self.assertEqual(list(data["fixes"][0]), list(board.FIX_COLUMNS))
         self.assertEqual((data["fixes"][0]["origin"], data["fixes"][0]["severity"]), ("ALP-TASK-01", "high"))
+
+    def test_the_cycle_carries_every_value_a_filter_can_take(self):
+        vocab = self.get("/api/cycle?folder=docs/rite/cycles/alpha")["vocab"]
+        self.assertEqual(vocab["tasks"]["status"], list(config.TASK_STATUSES))
+        self.assertEqual(vocab["tasks"]["review"], ["awaiting", "in review", "changes", "approved"])
+        self.assertEqual(vocab["tasks"]["type"], ["feature", "tool", "research", "verification", "closing"])
+        self.assertEqual(vocab["fixes"], {"severity": list(config.SEVERITIES), "status": list(config.FIX_STATUSES)})
+        # the project's own task types, in the order rite.toml gives them
+        toml = self.root / "rite.toml"
+        toml.write_text(toml.read_text(encoding="utf-8") + '\n[vocab]\ntask_types = ["spike", "feature", "closing"]\n',
+                        encoding="utf-8")
+        vocab = self.get("/api/cycle?folder=docs/rite/cycles/alpha")["vocab"]
+        self.assertEqual(vocab["tasks"]["type"], ["spike", "feature", "closing"])
 
     def test_tasks_carry_their_execution_order_and_the_cycle_its_phases(self):
         # a task split late: a higher ID that runs first in its phase

@@ -60,6 +60,10 @@ def _deps(entry: dict) -> list:
     return [str(d) for d in deps] if isinstance(deps, list) else [str(deps)]
 
 
+# every value review_status gives, in the order a task goes through them
+REVIEW_STATES = ("awaiting", "in review", "changes", "approved")
+
+
 def review_status(task: dict, fixes: list[dict]) -> str | None:
     """Where a task stands in review, derived from its fields and the fixes — never stored:
     ``None`` (not done, nothing to review) · ``awaiting`` (in the queue) · ``in review`` (`rite begin
