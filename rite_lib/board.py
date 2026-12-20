@@ -147,7 +147,7 @@ class Board:
                           "open_fixes": sum(1 for f in cycle.fixes if f.status in OPEN_FIX_STATUSES)}
                 if not archived:
                     entry["run"] = self.run(project, cycle, brief=True)
-                    entry["decisions"] = len(self.decisions(cycle))
+                    entry["decisions"] = len(self.decisions(project, cycle))
             out["closed" if archived else "open"].append(entry)
         return out
 
@@ -163,15 +163,7 @@ class Board:
     def _run_root(project: Project, name: str) -> Path | None:
         """The checkout the cycle's last run worked in, when that is not this one and still exists."""
         from . import run as runmod
-        try:
-            path = runmod.run_dir(project) / f"run-{name}.jsonl"
-            starts = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
-                      if '"event": "start"' in line]
-        except (OSError, ValueError, RiteError):
-            return None
-        start = starts[-1] if starts else {}
-        root = Path(str(start.get("root"))) if start.get("worktree") and start.get("root") else None
-        return root if root and (root / "rite.toml").is_file() else None
+        return runmod.run_root(project, name)
 
     def view(self, project: Project, cycle: Cycle) -> tuple[Project, Cycle, dict | None]:
         """Where to read a cycle from. A run in a checkout of its own commits there: until it lands,
@@ -213,7 +205,7 @@ class Board:
                                     "status": list(TASK_STATUSES), "review": list(render_md.REVIEW_STATES)},
                           "fixes": {"severity": list(SEVERITIES), "status": list(FIX_STATUSES)}},
                 # the queue is answered here, and a run reads the answers when it starts again
-                "decisions": self.decisions(mine) or self.decisions(cycle), "run": self.run_now(project, cycle)}
+                "decisions": self.decisions(home, mine), "run": self.run_now(project, cycle)}
 
     def run_of(self, folder: str) -> dict:
         """Only the run of a cycle: what the page asks for each time the step under way says something."""
@@ -247,12 +239,14 @@ class Board:
         return out
 
     @staticmethod
-    def decisions(cycle: Cycle) -> list[dict]:
-        """The questions that wait for the user, as the queue holds them."""
-        from . import decisions
+    def decisions(project: Project, cycle: Cycle) -> list[dict]:
+        """The questions that wait for the user, here and in the run's own checkout, with the answer
+        queued for each while a step runs."""
+        from . import run as runmod
         try:
             return [{k: d.get(k) for k in ("id", "item", "kind", "question", "options", "recommended", "context",
-                                           "asked_at")} for d in decisions.open_of(cycle)]
+                                           "asked_at", "in_run", "queued")}
+                    for d in runmod.decisions_view(project, cycle)]
         except RiteError:
             return []
 
@@ -348,17 +342,14 @@ class Board:
 
     # --- live updates ----------------------------------------------------------
     def answer(self, folder: str, decision_id: str, answer: str, note: str = "") -> dict:
-        """Answer a queued decision from the page: in this checkout, where `/rite:decide` answers too."""
+        """Answer a queued decision from the page, where it is: this checkout, the run's own checkout,
+        or the queue the run answers from when the step under way ends."""
+        from . import run as runmod
         project, cycle = self.find(folder)
-        if not any(d.get("id") == decision_id for d in decisionsmod.load(cycle)):
-            _, there, viewing = self.view(project, cycle)
-            if viewing and any(d.get("id") == decision_id for d in decisionsmod.load(there)):
-                raise PermissionError(f"{decision_id} is in the run's checkout only: land it first "
-                                      f"(`{viewing['land']}`), then answer")
-            raise LookupError(f"{decision_id} is not a decision of cycle {cycle.name}")
-        done = decisionsmod.answer(project, cycle, decision_id, answer=answer, note=note)
+        done = runmod.answer_decision(project, cycle, decision_id, answer=answer, note=note)
         self.publish({"folders": [folder], "run": [], "cycles": False})
-        return {k: done.get(k) for k in ("id", "item", "answer", "note", "unblocked", "commit")}
+        return {k: done.get(k) for k in ("id", "item", "answer", "note", "unblocked", "commit", "where", "queued",
+                                         "land")}
 
     def snapshot(self) -> dict[str, tuple]:
         """{folder: fingerprint} — (mtime, size) of the state files and the item files of each cycle."""
@@ -521,8 +512,6 @@ class _Handler(BaseHTTPRequestHandler):
             done = self.server.board.answer(fields["folder"], fields["id"], fields["answer"], fields["note"])
         except LookupError as exc:
             self._json(404, {"error": str(exc.args[0])})
-        except PermissionError as exc:
-            self._json(409, {"error": str(exc)})
         except RiteError as exc:
             text = str(exc)
             self._json(409 if "already answered" in text else 400, {"error": text})

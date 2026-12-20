@@ -94,6 +94,10 @@ def notes(project: Project, cycle: Cycle, kind: str | None = None) -> list[dict]
             if e.get("event") == "note" and (kind is None or e.get("kind") == kind)]
 
 
+class RunBusy(RiteError):
+    """Another `rite run` holds the cycle."""
+
+
 @contextlib.contextmanager
 def run_lock(project: Project, cycle: Cycle):
     """One driver per cycle. Two would pick the same item and commit over each other."""
@@ -106,7 +110,7 @@ def run_lock(project: Project, cycle: Cycle):
         except FileExistsError:
             if state._clear_stale(lock):
                 continue
-            raise RiteError(f"cycle {cycle.name} is already being driven by `rite run` "
+            raise RunBusy(f"cycle {cycle.name} is already being driven by `rite run` "
                             f"(pid {state._owner(lock) or '?'}); if none is running, delete {lock}")
     try:
         os.write(fd, str(os.getpid()).encode("ascii"))
@@ -118,6 +122,37 @@ def run_lock(project: Project, cycle: Cycle):
 
 
 # --- a checkout of its own -------------------------------------------------------------
+def run_root(project: Project, name: str) -> Path | None:
+    """The checkout the cycle's last run worked in, when that is not this one and still exists."""
+    try:
+        path = run_dir(project) / f"run-{name}.jsonl"
+        starts = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+                  if '"event": "start"' in line]
+    except (OSError, ValueError, RiteError):
+        return None
+    start = starts[-1] if starts else {}
+    root = Path(str(start.get("root"))) if start.get("worktree") and start.get("root") else None
+    if not root or not (root / "rite.toml").is_file():
+        return None
+    with contextlib.suppress(OSError):
+        if root.resolve() == project.root.resolve():
+            return None
+    return root
+
+
+def run_checkout(project: Project, cycle: Cycle) -> tuple[Project, Cycle] | None:
+    """The run's own checkout of the cycle, read as a project of its own; None without one."""
+    from . import config as configmod
+    root = run_root(project, cycle.name) if not cycle.archived else None
+    if root is None:
+        return None
+    try:
+        inside = Project(configmod.load(root))
+        return inside, inside.resolve_cycle(cycle.name)
+    except (RiteError, OSError, configmod.ConfigError):
+        return None
+
+
 def branch_name(cycle: Cycle) -> str:
     return f"rite/run-{cycle.name}"
 
@@ -235,6 +270,131 @@ def land(project: Project, cycle: Cycle) -> dict:
             gitutil.run(top, "merge", "--quiet", "--ff-only", branch)
     return {"cycle": cycle.name, "branch": branch, "landed": sum(landed.values()), "repos": landed,
             "head": gitutil.resolve(_toplevel(project.root), "HEAD")}
+
+
+# --- answering the decisions a run queued -----------------------------------------------
+class NotADecision(RiteError, LookupError):
+    """The id names no decision of the cycle, here or in the run's checkout."""
+
+
+def queued_path(project: Project, cycle: Cycle) -> Path:
+    """Answers given while a step runs, kept where both checkouts read: the common git folder."""
+    return run_dir(project) / f"answers-{cycle.name}.json"
+
+
+def queued(project: Project, cycle: Cycle) -> dict[str, dict]:
+    try:
+        data = state.read(queued_path(project, cycle))
+    except (FileNotFoundError, state.StateError):
+        return {}
+    return {str(a.get("id")): a for a in data.get("answers") or [] if isinstance(a, dict)}
+
+
+def _sources(project: Project, cycle: Cycle) -> tuple[list[dict], tuple[Project, Cycle, list[dict]] | None, bool]:
+    """This checkout's decisions, the run checkout's (project, cycle, decisions), and whether the run's
+    copy wins: its branch has commits this one lacks, so an answer here would split the two."""
+    here = decisions.load(cycle)
+    found = run_checkout(project, cycle)
+    if not found:
+        return here, None, False
+    inside, there = found
+    try:
+        theirs = decisions.load(there)
+    except RiteError:
+        return here, None, False
+    info = None
+    with contextlib.suppress(Exception):
+        info = worktree_info(project, cycle)
+    ahead = bool(info and (info.get("repos") or {}).get(".", {}).get("ahead"))
+    return here, (inside, there, theirs), ahead
+
+
+def decisions_view(project: Project, cycle: Cycle, *, include_answered: bool = False) -> list[dict]:
+    """The decisions waiting for the user wherever they are: this checkout's, and those of the run's
+    own checkout (`in_run`), each with the answer `queued` for it while a step runs."""
+    here, run, ahead = _sources(project, cycle)
+    pending = queued(project, cycle) if run else {}
+    mine = {d.get("id"): d for d in here}
+    theirs = {d.get("id"): d for d in run[2]} if run else {}
+    out = []
+    for did in dict.fromkeys([*mine, *theirs]):
+        in_run = did in theirs and (ahead or did not in mine)
+        d = theirs[did] if in_run else mine[did]
+        if d.get("status") != "open" and not include_answered:
+            continue
+        out.append({**d, "in_run": in_run, "queued": pending.get(did)})
+    return out
+
+
+def answer_decision(project: Project, cycle: Cycle, decision_id: str, *, answer: str, note: str = "",
+                    commit: bool = True) -> dict:
+    """Answer a decision where it is. One the run queued in its own checkout is answered there, on the
+    run's branch (`--land` brings it); while a step runs there, it waits in the queue and the driver
+    answers it when the step ends — never under a step's feet."""
+    here, run, ahead = _sources(project, cycle)
+    in_here = any(d.get("id") == decision_id for d in here)
+    theirs = next((d for d in run[2] if d.get("id") == decision_id), None) if run else None
+    if in_here and not (theirs and ahead):
+        done = decisions.answer(project, cycle, decision_id, answer=answer, note=note, commit=commit)
+        return {**done, "where": "here", "queued": False}
+    if theirs is None:
+        raise NotADecision(f"{decision_id} is not a decision of cycle {cycle.name}")
+    inside, there, _ = run
+    answer, note = " ".join(answer.split()), note.strip()
+    if not answer:
+        raise RiteError("an answer needs --answer: one of the options, or the user's own words")
+    if theirs.get("status") != "open":
+        raise RiteError(f"{decision_id} is already answered: {theirs.get('answer')!r}")
+    land = f"rite run {cycle.name} --land"
+    try:
+        with run_lock(project, cycle):
+            apply_queued(inside, there, "-")
+            there = inside.load_cycle(there.path, archived=there.archived)
+            done = decisions.answer(inside, there, decision_id, answer=answer, note=note, commit=commit)
+            return {**done, "where": "run", "queued": False, "land": land}
+    except RunBusy:
+        pass
+
+    def change(data: dict) -> None:
+        for a in data.get("answers") or []:
+            if a.get("id") == decision_id:
+                raise RiteError(f"{decision_id} is already answered (queued: {a.get('answer')!r}): "
+                                "it is applied when the step under way ends")
+        data.setdefault("answers", []).append({"id": decision_id, "answer": answer, "note": note or None,
+                                               "at": ops.now()})
+    try:
+        state.edit(queued_path(project, cycle), change, {"schema": state.SCHEMA, "cycle": cycle.name, "answers": []})
+    except state.StateError as exc:
+        raise RiteError(str(exc)) from exc
+    return {"id": decision_id, "item": theirs.get("item"), "answer": answer, "note": note or None,
+            "cycle": cycle.name, "unblocked": None, "commit": None, "where": "run", "queued": True, "land": land}
+
+
+def apply_queued(project: Project, cycle: Cycle, run_id: str, say=None) -> list[dict]:
+    """Answer, in the run's checkout, what the user answered while a step ran; each leaves the queue
+    once it is recorded. One no longer open there is dropped, and the journal says why."""
+    path = queued_path(project, cycle)
+    out: list[dict] = []
+    for entry in list(queued(project, cycle).values()):
+        cycle = project.load_cycle(cycle.path, archived=cycle.archived)
+        try:
+            done = decisions.answer(project, cycle, str(entry.get("id")), answer=str(entry.get("answer") or ""),
+                                    note=str(entry.get("note") or ""))
+        except RiteError as exc:
+            _log(project, cycle, run_id, "answered", id=entry.get("id"), answer=entry.get("answer"),
+                 queued_at=entry.get("at"), skipped=str(exc))
+        else:
+            out.append(done)
+            _log(project, cycle, run_id, "answered", id=done["id"], answer=done["answer"],
+                 queued_at=entry.get("at"), unblocked=done.get("unblocked"), commit=done.get("commit"))
+            if say:
+                say(f"  answered {done['id']}: {done['answer']} (given while the step ran)")
+
+        def drop(data: dict, did=entry.get("id")) -> None:
+            data["answers"] = [a for a in data.get("answers") or [] if a.get("id") != did]
+        with contextlib.suppress(state.StateError, FileNotFoundError):
+            state.edit(path, drop)
+    return out
 
 
 # --- the policy ------------------------------------------------------------------------
@@ -1187,6 +1347,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
         prune_backups(project, [str(r) for r in starts[-5:]])
         try:
             while True:
+                apply_queued(project, reload(), run_id, say)
                 cycle = reload()
                 for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"]), int(cfg["max_minor_rounds"])):
                     _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="rounds")
@@ -1331,6 +1492,8 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 break
         except Interrupted as exc:  # a signal: the step and its block were killed on the way out
             stop = _stop("interrupted", f"rite run got {exc}: the step under way was killed; running again resumes from the state")
+        with contextlib.suppress(Exception):  # what the user answered during the last step is not left waiting
+            apply_queued(project, reload(), run_id, say)
         _log(project, cycle, run_id, "stop", **{k: v for k, v in stop.items() if k != "kind"},
              steps=len(steps), cost_usd=round(spent, 4))
     _restore_signals(restore)

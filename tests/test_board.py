@@ -407,6 +407,90 @@ class BoardTest(unittest.TestCase):
             self.assertEqual(self.post(body, headers)[0], 403, headers)
         self.assertEqual(len(self.get("/api/cycle?folder=docs/rite/cycles/alpha")["decisions"]), 1)
 
+    def asked_in_run(self):
+        """A decision the run queued in its own checkout, blocking a fix: nothing of it here."""
+        from fixtures import rite
+        from rite_lib import run as runmod
+        cache = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.root.parent / f"{self.root.name}-cache")})
+        cache.start()
+        self.addCleanup(cache.stop)
+        self.addCleanup(lambda: shutil.rmtree(os.environ["XDG_CACHE_HOME"], ignore_errors=True))
+        fix = json.loads(self.fx.rite("new-fix", "--cycle", "alpha", "--origin", "ALP-TASK-01", "--title", "t",
+                                      "--severity", "low", "--json")[1])["id"]
+        self.fx.git("add", "-A")
+        self.fx.git("commit", "-q", "-m", "chore: fix item")
+        home = self.board.project()
+        cycle = home.resolve_cycle("alpha")
+        inside, _ = runmod.prepare_worktree(home, cycle)
+        runmod._log(home, cycle, "r1", "start", root=str(inside.root),
+                    worktree={"path": str(inside.root), "branch": runmod.branch_name(cycle)})
+        code, out, err = rite(inside.root, "decision", "new", "--cycle", "alpha", "--item", fix, "--block",
+                              "--question", "Defer it?", "--option", "defer", "--option", "fix now", "--json")
+        self.assertEqual(code, 0, err + out)
+        self.fix, self.inside = fix, inside
+        return home, cycle, json.loads(out)["id"]
+
+    def test_a_decision_in_the_runs_checkout_is_answered_there(self):
+        from rite_lib import decisions
+        home, cycle, dec = self.asked_in_run()
+        head = self.fx.git("rev-parse", "HEAD").strip()
+        folder = "docs/rite/cycles/alpha"
+        shown = self.get(f"/api/cycle?folder={folder}")["decisions"]
+        self.assertEqual([(d["id"], d["in_run"], d["queued"]) for d in shown], [(dec, True, None)])
+        code, done = self.post({"folder": folder, "id": dec, "answer": "fix now"})
+        self.assertEqual(code, 200, done)
+        self.assertEqual((done["where"], done["queued"], done["unblocked"], done["land"]),
+                         ("run", False, self.fix, "rite run alpha --land"))
+        there = self.inside.resolve_cycle("alpha")
+        self.assertEqual(decisions.find(there, dec)["answer"], "fix now")
+        self.assertEqual(there.by_id()[self.fix].status, "pending")
+        log = subprocess.run(["git", "-C", str(self.inside.root), "log", "-1", "--format=%s"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(log, f"chore(rite): decide {dec}")
+        self.assertEqual(self.fx.git("rev-parse", "HEAD").strip(), head)  # nothing moved here
+        self.assertEqual(self.get(f"/api/cycle?folder={folder}")["decisions"], [])
+        self.assertEqual(self.post({"folder": folder, "id": dec, "answer": "defer"})[0], 409)
+
+    def test_an_answer_given_while_a_step_runs_waits_for_it(self):
+        from rite_lib import decisions, run as runmod
+        home, cycle, dec = self.asked_in_run()
+        lock = runmod.run_dir(home) / "run-alpha.lock"
+        lock.write_text(str(os.getpid()), encoding="ascii")
+        self.addCleanup(lambda: lock.unlink(missing_ok=True))
+        folder = "docs/rite/cycles/alpha"
+        code, done = self.post({"folder": folder, "id": dec, "answer": "defer", "note": "later"})
+        self.assertEqual((code, done["queued"], done["commit"]), (200, True, None), done)
+        there = self.inside.resolve_cycle("alpha")
+        self.assertEqual(decisions.find(there, dec)["status"], "open")  # not under the step's feet
+        shown = self.get(f"/api/cycle?folder={folder}")["decisions"]
+        self.assertEqual((shown[0]["queued"]["answer"], shown[0]["queued"]["note"]), ("defer", "later"))
+        code, err = self.post({"folder": folder, "id": dec, "answer": "fix now"})
+        self.assertEqual(code, 409, err)
+        self.assertIn("queued", err["error"])
+        # the driver, between two steps
+        applied = runmod.apply_queued(self.inside, there, "r1")
+        self.assertEqual([(a["id"], a["answer"], a["unblocked"]) for a in applied], [(dec, "defer", self.fix)])
+        self.assertEqual(runmod.queued(home, cycle), {})
+        there = self.inside.resolve_cycle("alpha")
+        self.assertEqual((decisions.find(there, dec)["note"], there.by_id()[self.fix].status), ("later", "pending"))
+        events = [e for e in runmod.read_journal(home, cycle) if e.get("event") == "answered"]
+        self.assertEqual([(e["id"], e["answer"]) for e in events], [(dec, "defer")])
+        self.assertEqual(self.get(f"/api/cycle?folder={folder}")["decisions"], [])
+
+    def test_the_cli_lists_and_answers_a_decision_of_the_runs_checkout(self):
+        home, cycle, dec = self.asked_in_run()
+        code, out, err = self.fx.rite("decision", "list", "--cycle", "alpha", "--json")
+        self.assertEqual(code, 0, err)
+        listed = json.loads(out)
+        self.assertEqual((listed["open"], [(d["id"], d["in_run"]) for d in listed["decisions"]]), (1, [(dec, True)]))
+        code, out, err = self.fx.rite("decision", "answer", dec, "--cycle", "alpha", "--answer", "fix now")
+        self.assertEqual(code, 0, err)
+        self.assertIn("in the run's checkout", out)
+        self.assertIn("rite run alpha --land", out)
+        code, out, err = self.fx.rite("decision", "check", dec, "--cycle", "alpha")
+        self.assertEqual(code, 0, err + out)
+        self.assertEqual(json.loads(self.fx.rite("decision", "list", "--cycle", "alpha", "--json")[1])["open"], 0)
+
     def test_a_bad_answer_is_refused(self):
         dec = self.asked()
         folder = "docs/rite/cycles/alpha"

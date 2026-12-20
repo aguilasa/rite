@@ -244,14 +244,21 @@
           </details>
         </div>
       </div>
+      <div v-if="answered" class="alert alert-success py-2 small d-flex align-items-start gap-2" data-answered>
+        <div>{{ answered }}</div>
+        <button type="button" class="btn-close ms-auto" aria-label="Close" @click="answered = ''"></button>
+      </div>
       <div v-if="cycle.decisions && cycle.decisions.length" class="alert alert-warning py-2">
         <strong>{{ cycle.decisions.length }} decision(s) wait for you</strong>
         <small>— answer {{ TOKEN ? 'here or ' : '' }}with <code>/rite:decide</code></small>
         <div v-for="d in cycle.decisions" :key="d.id" class="mt-2 pt-2 border-top border-warning-subtle small" :data-decision="d.id">
           <div><strong>{{ d.id }}</strong><span v-if="d.item"> · <a :href="itemHref(d.item)">{{ d.item }}</a></span>
-            <span v-if="d.kind" class="badge text-bg-light ms-1">{{ d.kind }}</span> — {{ d.question }}</div>
+            <span v-if="d.kind" class="badge text-bg-light ms-1">{{ d.kind }}</span>
+            <span v-if="d.in_run" class="badge text-bg-light border ms-1" title="queued by the run in its own checkout: answered there">in the run's checkout</span> — {{ d.question }}</div>
           <div v-if="d.context" class="text-secondary">{{ d.context }}</div>
-          <template v-if="TOKEN">
+          <div v-if="d.queued" class="mt-1">answer recorded: <strong>{{ d.queued.answer }}</strong><span v-if="d.queued.note"> — {{ d.queued.note }}</span>
+            <span class="text-secondary">· applied when the step under way ends</span></div>
+          <template v-else-if="TOKEN">
             <div class="d-flex flex-wrap gap-1 mt-1">
               <button v-for="o in optionsOf(d)" :key="o" type="button" class="btn btn-sm"
                       :class="o === d.recommended ? 'btn-warning' : 'btn-outline-secondary'"
@@ -266,7 +273,7 @@
             </div>
             <div v-if="answerError[d.id]" class="text-danger mt-1">{{ answerError[d.id] }}</div>
           </template>
-          <div v-else class="text-secondary">[{{ d.options.map(o => o === d.recommended ? o + ' (recommended)' : o).join(' / ') }}]</div>
+          <div v-else-if="!d.queued" class="text-secondary">[{{ d.options.map(o => o === d.recommended ? o + ' (recommended)' : o).join(' / ') }}]</div>
         </div>
       </div>
       <ul class="nav nav-tabs mb-3">
@@ -523,7 +530,7 @@
       const sort = { tasks: { key: 'phase', dir: 'asc' }, fixes: { key: 'origin', dir: 'asc' } };
       return { route, conn: 'connecting', error: '', cycles: null, cycle: null, item: null,
                flashing: new Set(), filters, showFilters, sort, FIELDS, HAS_LABEL, TOKEN,
-               answering: {}, answerError: {}, drafts: {},
+               answering: {}, answerError: {}, drafts: {}, answered: '',
                now: Date.now(), skew: 0, openSteps: new Set(), runCollapsed: readRunCollapsed(),
                notify: 'Notification' in window ? Notification.permission : 'unsupported' };
     },
@@ -573,6 +580,11 @@
           const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(data.error || res.statusText);
           delete this.drafts[d.id];
+          this.answered = data.queued
+            ? `${d.id}: "${data.answer}" recorded; a step is running in the run's checkout, so the run applies it when that step ends.`
+            : data.where === 'run'
+              ? `${d.id}: "${data.answer}" answered in the run's checkout${data.unblocked ? ', ' + data.unblocked + ' back to pending' : ''}; ${data.land} brings it here.`
+              : '';
           await this.load();
         } catch (e) { this.answerError[d.id] = e.message; }
         finally { this.answering[d.id] = false; }
@@ -751,7 +763,7 @@
           if (this.activeCount(this.route.tab)) this.showFilters[this.route.tab] = true;
         }
         if (moved) {
-          this.cycle = null; this.item = null; this.error = '';
+          this.cycle = null; this.item = null; this.error = ''; this.answered = '';
           this.load();
         }
       });

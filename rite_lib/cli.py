@@ -503,18 +503,25 @@ def cmd_decision(project: Project, args) -> int:
         _emit(args, res, f"asked {res['id']}" + (f" (blocks {res['item']})" if res["blocks"] else "")
               + (f"; commit {res['commit']}" if res["commit"] else ""))
         return EXIT_OK
+    from . import run as runmod
     if args.action == "answer":
-        res = decisions.answer(project, cycle, args.id, answer=args.answer, note=args.note or "",
-                               commit=not args.no_commit)
+        res = runmod.answer_decision(project, cycle, args.id, answer=args.answer, note=args.note or "",
+                                     commit=not args.no_commit)
+        if res.get("queued"):
+            _emit(args, res, f"queued {res['id']}: {res['answer']} — a step is running in the run's checkout; "
+                             "the run applies it when that step ends")
+            return EXIT_OK
         _emit(args, res, f"decided {res['id']}: {res['answer']}"
+              + (" in the run's checkout" if res["where"] == "run" else "")
               + (f"; {res['unblocked']} back to pending" if res["unblocked"] else "")
-              + (f"; commit {res['commit']}" if res["commit"] else ""))
+              + (f"; commit {res['commit']}" if res["commit"] else "")
+              + (f"; `{res['land']}` brings it here" if res["where"] == "run" else ""))
         return EXIT_OK
+    asked = runmod.decisions_view(project, cycle, include_answered=True)
     if args.action == "check":
-        d = decisions.find(cycle, args.id)
+        d = next((x for x in asked if x.get("id") == args.id), None) or decisions.find(cycle, args.id)
         _emit(args, d, decisions.render(d))
         return EXIT_OK if d.get("status") == "answered" else EXIT_FAIL
-    asked = decisions.load(cycle)
     shown = asked if args.include_answered else [d for d in asked if d.get("status") == "open"]
     data = {"cycle": cycle.name, "open": sum(1 for d in asked if d.get("status") == "open"),
             "total": len(asked), "decisions": shown}

@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **A decision a run queued in its own checkout is answered without landing first**: from the board or
+  `/rite:decide` (`rite decision list/answer/check` now see the run's checkout). The answer is recorded
+  there, on the run's branch, or, while a step runs there, kept in a queue that the run applies when the
+  step ends. The board no longer refuses with "land it first", and shows a queued answer until it is
+  applied.
+
 ## [0.43.0] — 2026-12-20
 
 ### Added
