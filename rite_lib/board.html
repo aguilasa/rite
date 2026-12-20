@@ -86,7 +86,9 @@
         Showing the run's {{ cycle.viewing.ahead ? 'branch' : 'checkout' }} <code>{{ cycle.viewing.branch }}</code><template v-if="cycle.viewing.ahead">: {{ cycle.viewing.ahead }} commit(s) not here yet — <code>{{ cycle.viewing.land }}</code> brings them</template><template v-if="cycle.viewing.uncommitted">{{ cycle.viewing.ahead ? ';' : ':' }} {{ cycle.viewing.uncommitted }} file(s) of the cycle changed there and not committed yet — <code>--land</code> does not bring them</template>.
       </div>
       <div v-if="cycle.run" class="card mb-3 run-panel" :class="cycle.run.running ? 'border-info' : ''">
-        <div class="card-header d-flex flex-wrap align-items-center gap-2 py-2">
+        <div class="card-header d-flex flex-wrap align-items-center gap-2 py-2 pointer" @click="toggleRun"
+             :title="runCollapsed ? 'Show the run' : 'Collapse the run to this line'">
+          <span class="text-secondary">{{ runCollapsed ? '▸' : '▾' }}</span>
           <strong>rite run</strong>
           <span v-if="cycle.run.running" class="badge text-bg-info">running</span>
           <span v-else-if="cycle.run.stop" class="badge" :class="stopClass(cycle.run.stop.reason)">stopped: {{ cycle.run.stop.reason }}</span>
@@ -99,12 +101,15 @@
             <span v-if="cycle.run.bash" class="badge ms-1" :class="cycle.run.bash === 'open' ? 'text-bg-warning' : 'text-bg-secondary'"
                   :title="{sandbox: 'every Bash command, confined by the OS sandbox', open: 'every Bash command, no sandbox', off: 'only the commands the repository declares'}[cycle.run.bash]">Bash: {{ cycle.run.bash }}</span>
           </small>
-          <button v-if="notify === 'default'" class="btn btn-sm btn-outline-secondary py-0 ms-auto" @click="askNotify" title="A browser notification when this run stops or asks something">notify me</button>
+          <small v-if="runCollapsed" class="text-secondary">
+            ${{ money(cycle.run.cost_usd) }} · {{ cycle.run.steps.length }} step(s)<span v-if="cycle.run.current && cycle.run.running"> · step {{ cycle.run.current.n }}: <code>{{ cycle.run.current.prompt }}</code></span>
+          </small>
+          <button v-if="notify === 'default'" class="btn btn-sm btn-outline-secondary py-0 ms-auto" @click.stop="askNotify" title="A browser notification when this run stops or asks something">notify me</button>
           <small v-if="cycle.run.worktree" class="text-secondary" :class="{ 'ms-auto': notify !== 'default' }">
             on <code>{{ cycle.run.worktree.branch }}</code><span v-if="cycle.run.worktree.ahead != null"> · {{ cycle.run.worktree.ahead }} commit(s) not landed</span>
           </small>
         </div>
-        <div class="card-body py-2">
+        <div v-show="!runCollapsed" class="card-body py-2">
           <div class="row g-3 small mb-2">
             <div class="col-md-4">
               <div class="d-flex justify-content-between"><span>Spent</span>
@@ -500,6 +505,12 @@
     });
   }
 
+  // the run panel folded to its header: one choice for the browser, kept across reloads and cycles
+  const RUN_COLLAPSED = 'rite.board.runCollapsed';
+  function readRunCollapsed() {
+    try { return localStorage.getItem(RUN_COLLAPSED) === '1'; } catch (e) { return false; }
+  }
+
   Vue.createApp({
     data() {
       const route = parseHash();
@@ -513,7 +524,7 @@
       return { route, conn: 'connecting', error: '', cycles: null, cycle: null, item: null,
                flashing: new Set(), filters, showFilters, sort, FIELDS, HAS_LABEL, TOKEN,
                answering: {}, answerError: {}, drafts: {},
-               now: Date.now(), skew: 0, openSteps: new Set(),
+               now: Date.now(), skew: 0, openSteps: new Set(), runCollapsed: readRunCollapsed(),
                notify: 'Notification' in window ? Notification.permission : 'unsupported' };
     },
     computed: {
@@ -594,6 +605,10 @@
         const d = new Date(iso);
         const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}) });
         return withDate || d.toDateString() !== new Date(this.now).toDateString() ? d.toLocaleDateString() + ' ' + time : time;
+      },
+      toggleRun() {
+        this.runCollapsed = !this.runCollapsed;
+        try { localStorage.setItem(RUN_COLLAPSED, this.runCollapsed ? '1' : '0'); } catch (e) { /* storage off: this page only */ }
       },
       toggleStep(n) {
         const open = new Set(this.openSteps);

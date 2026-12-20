@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **The board's run panel collapses**: a click on its header hides the bars, steps and earlier runs,
+  keeping the run's state, spend and running step in one line, so the Tasks and Fixes tabs come up; the
+  browser remembers the choice.
+
 ## [0.42.0] — 2026-12-19
 
 ### Added
