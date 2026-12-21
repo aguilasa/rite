@@ -156,6 +156,7 @@ the product's: [split layout](docs/CONCEPTS.md#split-layout).
 | `/rite:fix [cycle] [ID]` | reproduce evidence, repair, sweep |
 | `/rite:fix-all [cycle]` | inline triage (agents only for the residue), then repairs in waves |
 | `/rite:run [cycle] [--phase P]` | drive the cycle in the background, one headless session per step; brings you only the decisions |
+| `/rite:stop-run [cycle] [--safe]` | stop the run; with `--safe`, between two steps, keeping what it did for the next run |
 | `/rite:decide [cycle]` | answer the questions a run queued for the user; unblocks their items |
 | `/rite:board [--restart]` | live board of the cycles in the browser, where queued decisions can also be answered; one per repository, replaced when an older rite serves it |
 | `/rite:delete [cycle] <ID>` | remove a task or fix created by mistake (never worked on); its ID is not reused |

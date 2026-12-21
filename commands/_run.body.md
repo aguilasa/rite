@@ -27,7 +27,8 @@ and never repair what a run left wrong unless the user asks.
    and `--remember` for always.
 3. Start `rite run <c> [flags] --json` with Bash **in the background** and end the turn's work there:
    no polling, no `sleep`. Each step is a paid session; the user may ask how it goes at any time —
-   answer from `rite run <c> --log --tail 10 --json`, starting nothing.
+   answer from `rite run <c> --log --tail 10 --json`, starting nothing. To stop it: `/rite:stop-run`
+   (`--safe` lets the step under way end and keeps what it did) — never `kill`.
 4. When the background command ends, read its JSON (`steps`, `cost_usd`, `stop`, `open_decisions`,
    `worktree`). `worktree` set → the run worked on its own branch, in its own checkout: nothing
    here moved. Before asking decisions, `rite run <c> --land --json` (fast-forward only; refused →
@@ -43,6 +44,10 @@ and never repair what a run left wrong unless the user asks.
      (`phase-<stop.phase>-review.md` in the cycle's folder), then report. The next phase starts when the user
      runs `/rite:run` again — never on your own.
    - `done` → report; `next:` is `/rite:close-cycle`, which is the user's to run.
+   - `stopped` → the user stopped it (`/rite:stop-run`): report; the items left in progress resume first
+     when the user runs `/rite:run` again — never on your own.
+   - start refused because the last run was cut during a step (its message names `--stop --safe`) →
+     tell the user `/rite:stop-run <c> --safe` keeps that work; start nothing.
    - `sandbox` → the OS sandbox cannot run here: give `stop.detail` and ask again with `open` or `off`.
    - anything else (`no-progress`, `step-failed`, `timeout`, `check`, `audit`, `blocked`,
      `max-steps`, `budget`) → `rite run <c> --log --tail 20 --json`, say which step stopped it and

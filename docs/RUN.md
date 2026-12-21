@@ -56,7 +56,8 @@ waits only on you does not hold the next one: what can run, runs.
 | `audit` | the step left uncommitted files, rewrote history, committed a read-only path, or committed a generated path its `check` rejects | 1 |
 | `max-steps`, `budget` | `[run].max_steps`, `[run].budget_usd` or `[run].phase_budget_usd` reached | 1 |
 | `anomaly` | a step cost several times the median of its kind (`[run].anomaly_factor`) | 1 |
-| `interrupted` | the driver got SIGTERM or SIGHUP (its terminal or session ended): the step and the block under way were killed | 1 |
+| `stopped` | `rite run <cycle> --stop --safe` (`/rite:stop-run --safe`) asked it to stop between two steps | 0 |
+| `interrupted` | the driver got SIGTERM or SIGHUP (its terminal or session ended, or `rite run <cycle> --stop`): the step and the block under way were killed | 1 |
 | `sandbox` | `[run].bash = "sandbox"` and the OS sandbox cannot run on this machine; no step ran | 1 |
 
 After a stop with exit 1, read `rite run <cycle> --log`, repair, and run again: the run resumes from
@@ -310,6 +311,27 @@ which a `--land` would not bring. The tab's title carries
 the run's state (▶ running, ■ stopped on a problem, ❓ a decision waits), and `notify me` asks the
 browser for a notification when the run stops or queues a question.
 
+## Stopping a run
+
+`rite run <cycle> --stop` (`/rite:stop-run`) stops the run going on the cycle now: the driver kills the
+step under way and writes its stop; one that does not answer in 15 s is killed with its step (the
+journal keeps the step's pid). The step's work is cut wherever it was.
+
+`--stop --safe` lets the step under way end and stops before the next one (`stopped`). A step still
+going after `--wait` seconds (default 600) is cut as above. Then, and also when no run is going (a run
+killed by hand), it keeps what the run left, in the run's checkout when it had one:
+
+- the cycle's own files a step changed and did not commit (an item marked in progress) are committed
+  as bookkeeping (`salvage`);
+- a file an item in progress declares in its `files` is committed as that item's work in progress
+  (`wip: …`, with its `Refs:`), and its Execution Log says so (**Interrupted**). The item stays in
+  progress, and the next run resumes it first, on top of that work; at close the commit is listed as
+  an earlier commit of the item;
+- anything else is listed (`unknown`), never committed or discarded: yours to keep or drop.
+
+A run started after one that was cut during a step, with files still uncommitted, is refused before
+its first step and names `--stop --safe`; in a checkout of its own, so is the run's checkout.
+
 ## Unattended, on a schedule
 
 `rite run` is a plain program: anything that starts a command can start it, and it resumes from the
@@ -329,7 +351,8 @@ scheduler is the same command on that machine.
 ## The run's own files
 
 The journal (`run-<cycle>.jsonl`: each step's command, seconds, cost, whether it changed anything,
-and each stop) and the lock that keeps one driver per cycle live in `.git/rite/`: never tracked,
+and each stop), the lock that keeps one driver per cycle, a stop request (`run-<cycle>.stop`) and the
+answers given while a step ran (`answers-<cycle>.json`) live in `.git/rite/`: never tracked,
 never in the way of a clean tree. `rite run <cycle> --log [--tail N] [--json]` reads the journal.
 
 ## Settings

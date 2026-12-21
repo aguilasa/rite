@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **`/rite:stop-run [cycle] [--safe]`** (`rite run <cycle> --stop [--safe] [--wait S]`): stops the run
+  going on a cycle. Plain, now: the step under way is killed (the driver, or, when it does not answer,
+  the step's process group, whose pid the journal now keeps). With `--safe` the step under way ends
+  first and the run stops before the next one (stop `stopped`, exit 0); past `--wait` it is cut. Then
+  what the run left is kept for the next one, in the run's own checkout when it had one: the cycle's
+  uncommitted state as bookkeeping, a declared file of an item in progress as that item's `wip` commit
+  (with its `Refs:`, an **Interrupted** line in its log; the next run resumes it first), and anything
+  else listed, never discarded.
+
+### Changed
+
+- **A run started after one cut during a step is refused before it pays for a step** when that run
+  left files uncommitted, and names `rite run <cycle> --stop --safe`; so does the run's own checkout.
+  `/rite:run` names `/rite:stop-run` to stop a run, never `kill`.
+
 ## [0.44.0] — 2026-12-20
 
 ### Changed
