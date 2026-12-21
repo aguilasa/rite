@@ -801,6 +801,17 @@ def retitle(project: Project, cycle: Cycle, item: Item, *, title: str, reason: s
             "file": display(project.root, item.path), **result}
 
 
+def note_interrupted(project: Project, cycle: Cycle, item: Item, *, sha: str, step: int, run_id: str,
+                     commit: bool = True) -> dict:
+    """Say in an item's log that a run was cut while it worked on it, and where its work so far is."""
+    today = dt.date.today().isoformat()
+    line = (f"- **Interrupted** ({today}): step {step} of run {run_id} was stopped; the work so far is in "
+            f"`{sha}` — the item resumes from there")
+    _write_item(item, {}, line, project.section_titles("execution_log"))
+    return _finish(project, cycle, [item.path], bookkeeping_message(project, "interrupted", item.id, cycle=cycle),
+                   commit)
+
+
 def defer(project: Project, cycle: Cycle, item: Item, *, reason: str, tracked_in: str = "",
           commit: bool = True) -> dict:
     """Close a fix that is real and still there, left out of the cycle by the user's decision.

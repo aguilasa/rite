@@ -63,6 +63,13 @@ def _event_text(e: dict) -> str:
         return f"{e.get('kind') or 'note'}: {e.get('text')}"
     if kind == "second-review":
         return f"second review of {e.get('item')}"
+    if kind == "answered":
+        return (f"applied {e.get('id')}: {e.get('answer')} (answered while a step ran)" if not e.get("skipped")
+                else f"dropped the queued answer to {e.get('id')}: {e.get('skipped')}")
+    if kind == "salvage":
+        kept = ", ".join(f"{k.get('item')} in {k.get('sha')}" for k in e.get("kept") or [])
+        return ("kept what the stopped step left" + (f": {kept}" if kept else "")
+                + (f"; {len(e.get('unknown') or [])} file(s) left for the user" if e.get("unknown") else ""))
     if kind == "stash":
         return f"files left by {e.get('whose')} in {e.get('repo')}: stashed"
     return str(kind)
@@ -285,7 +292,7 @@ class Board:
                     "n", "command", "phase", "why", "prompt", "seconds", "cost_usd", "turns", "changed", "at",
                     "closed", "opened", "denied", "audit", "generated", "killed", "check_errors", "timed_out", "is_error", "exit_code")}
                     | {"usage": _tokens(e.get("usage")), "result": str(e.get("result") or "")[-1500:], "events": []})
-            elif kind != "stop":
+            elif kind not in ("stop", "step-pid"):
                 event = {"at": e.get("at"), "event": kind, "text": _event_text(e), "item": e.get("item") or e.get("id")}
                 events.append(event | {"step": steps[-1]["n"] if steps else None})
                 if steps:

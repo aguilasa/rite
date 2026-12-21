@@ -33,7 +33,7 @@ from .stats import items_in
 
 RULES = Path(__file__).with_name("run_rules.md")
 # what a stop means for the caller: these end a run that went well, the others one that did not
-CLEAN_STOPS = ("done", "gate", "decisions", "phase-done", "dry-run")
+CLEAN_STOPS = ("done", "gate", "decisions", "phase-done", "dry-run", "stopped")
 KEEP_TRYING = "Keep trying"
 
 
@@ -216,7 +216,8 @@ def _checkout(top: Path, branch: str, path: Path, cycle: Cycle) -> None:
     left = gitutil.run(path, "status", "--porcelain").splitlines()
     if left:
         raise RiteError(f"the run's checkout {path} has {len(left)} uncommitted path(s) ({left[0][3:]}…) from a "
-                        "step that stopped: look at them there, then commit or discard")
+                        f"step that stopped: `rite run {cycle.name} --stop --safe` keeps the work of the items in "
+                        "progress and lists the rest; or look at them there, then commit or discard")
     mine = gitutil.resolve(path, "HEAD")
     if mine != head and not gitutil.is_ancestor(top, head, mine):
         if not gitutil.is_ancestor(top, mine, head):
@@ -395,6 +396,174 @@ def apply_queued(project: Project, cycle: Cycle, run_id: str, say=None) -> list[
         with contextlib.suppress(state.StateError, FileNotFoundError):
             state.edit(path, drop)
     return out
+
+
+# --- stopping a run, and keeping what a cut step left ---------------------------------
+def stop_flag(project: Project, cycle: Cycle) -> Path:
+    """Asks the driver to stop between two steps: it looks before each one."""
+    return run_dir(project) / f"run-{cycle.name}.stop"
+
+
+def _last_run(project: Project, cycle: Cycle) -> list[dict]:
+    entries = read_journal(project, cycle)
+    starts = [i for i, e in enumerate(entries) if e.get("event") == "start"]
+    return entries[starts[-1]:] if starts else []
+
+
+def _driver(project: Project, cycle: Cycle) -> int | None:
+    """The pid of the driver holding the cycle, when it is alive."""
+    lock = run_dir(project) / f"run-{cycle.name}.lock"
+    pid = state._owner(lock) if lock.exists() else None
+    return pid if pid and (os.name != "posix" or state._alive(pid)) else None
+
+
+def _dirty(root: Path) -> list[str]:
+    return [line[3:].split(" -> ")[-1].strip('"') for line in
+            gitutil.run(root, "status", "--porcelain", "--untracked-files=all", check=False).splitlines() if line.strip()]
+
+
+def cut_short(project: Project, cycle: Cycle) -> list[str]:
+    """What the last run left uncommitted when it ended during a step (killed, interrupted, stopped by
+    force): its work would be lost, or caught by the audit of the next step after it was paid for."""
+    last = _last_run(project, cycle)
+    if not last or _driver(project, cycle):
+        return []
+    stop = next((e for e in reversed(last) if e.get("event") == "stop"), None)
+    cut = stop is None or stop.get("reason") == "interrupted" or stop.get("reason") == "stopped" and stop.get("forced")
+    if not cut:
+        return []
+    return [f"{display(project.root, r) or '.'}: {p}" for r in _repos(project) for p in _dirty(r)]
+
+
+def _wait_gone(project: Project, cycle: Cycle, pid: int, seconds: float) -> bool:
+    """Until the driver let go of the cycle: its lock gone (it removes it on the way out) or it died."""
+    lock = run_dir(project) / f"run-{cycle.name}.lock"
+
+    def gone() -> bool:
+        return not lock.exists() or state._owner(lock) != pid or not state._alive(pid)
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if gone():
+            return True
+        time.sleep(0.2)
+    return gone()
+
+
+def _kill(project: Project, cycle: Cycle, pid: int) -> str:
+    """SIGTERM: the driver kills its step and writes its stop. Past 15 s, SIGKILL it and the step's group."""
+    import signal
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, signal.SIGTERM)
+    if _wait_gone(project, cycle, pid, 15):
+        return "term"
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, signal.SIGKILL)
+    step = next((e.get("pid") for e in reversed(_last_run(project, cycle)) if e.get("event") == "step-pid"), None)
+    if step and os.name == "posix":
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(int(step), signal.SIGKILL)
+    _wait_gone(project, cycle, pid, 5)
+    with contextlib.suppress(Exception):  # noqa: BLE001
+        state._clear_stale(run_dir(project) / f"run-{cycle.name}.lock")
+    return "kill"
+
+
+def stop_run(project: Project, cycle: Cycle, *, safe: bool = False, wait: float = 600, say=None) -> dict:
+    """Stop the run of a cycle. Plain: now — the driver kills its step and writes its stop, or is killed
+    with it. ``safe``: between two steps; a step that outlasts ``wait`` seconds is cut, and what the run
+    left is kept for the next one (`salvage`)."""
+    say = say or (lambda line: None)
+    pid = _driver(project, cycle)
+    how = "already"
+    if pid and safe:
+        flag = stop_flag(project, cycle)
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        flag.write_text(ops.now(), encoding="utf-8")
+        say(f"asked the run (pid {pid}) to stop when the step under way ends (at most {int(wait)}s)")
+        how = "flag" if _wait_gone(project, cycle, pid, wait) else _kill(project, cycle, pid)
+        flag.unlink(missing_ok=True)
+    elif pid:
+        how = _kill(project, cycle, pid)
+    elif not safe:
+        raise RiteError(f"no run of {cycle.name} is going")
+    last = _last_run(project, cycle)
+    if last and not any(e.get("event") == "stop" for e in last):  # killed before it could say so
+        _log(project, cycle, str(last[0].get("run") or "-"), "stop", reason="stopped", forced=True,
+             detail=f"killed by `rite run {cycle.name} --stop`", steps=sum(e.get("event") == "step" for e in last))
+    elif how in ("term", "kill") and last:
+        _log(project, cycle, str(last[0].get("run") or "-"), "note", kind="stopped",
+             text=f"stopped by `rite run {cycle.name} --stop`" + (" --safe after the wait" if safe else ""))
+    out = {"cycle": cycle.name, "stopped": how, "pid": pid}
+    if safe:
+        out |= salvage(project, cycle)
+    else:
+        found = run_checkout(project, cycle)
+        where, there = found if found else (project, cycle)
+        out |= {"left": [f"{display(where.root, r) or '.'}: {p}" for r in _repos(where) for p in _dirty(r)],
+                "in_progress": [i.id for i in there.items if i.status == "in-progress"]}
+        out["next"] = (f"rite run {cycle.name} --stop --safe" if out["left"] else f"/rite:run {cycle.name}")
+    return out
+
+
+def salvage(project: Project, cycle: Cycle) -> dict:
+    """Keep what a run cut during a step left, so the next run goes on from it. In the run's checkout
+    when it had one. The cycle's own files are committed as bookkeeping; a file an item in progress
+    declares, as that item's work in progress (`wip`, with its `Refs:`), its log saying so; anything
+    else is only listed — salvage never discards."""
+    found = run_checkout(project, cycle)
+    where, there = found if found else (project, cycle)
+    last = _last_run(project, cycle)
+    run_id = str(last[0].get("run") or "-") if last else "-"
+    step_n = max([int(e.get("n") or 0) for e in last if e.get("event") in ("step-start", "step")] or [0])
+    apply_queued(where, there, run_id)
+    there = where.load_cycle(there.path, archived=there.archived)
+    working = [i for i in there.items if i.status == "in-progress"]
+    cycle_dir = there.path.resolve()
+    kept, unknown, state_files = [], [], []
+    for root in _repos(where):
+        claimed: dict[str, list[str]] = {}
+        for rel in _dirty(root):
+            path = (root / rel).resolve()
+            if path == cycle_dir or cycle_dir in path.parents:
+                state_files.append(path)
+                continue
+            owner = None
+            for item in working:
+                try:
+                    if where.git_root(item).resolve() != root:
+                        continue
+                except RiteError:
+                    continue
+                if not ops._outside_declared(ops._declared_files(item), [("M", rel)], set()):
+                    owner = item
+                    break
+            if owner:
+                claimed.setdefault(owner.id, []).append(rel)
+            else:
+                unknown.append(f"{display(where.root, root) or '.'}: {rel}")
+        for item_id, paths in claimed.items():
+            item = there.by_id()[item_id]
+            subject = f"wip: {item.title} (cut in step {step_n} of run {run_id})"
+            msg = ops.compose_message(ops.commit_refs(where, there, item), subject)
+            sha = gitutil.commit_paths(root, [root / p for p in paths], msg)
+            kept.append({"item": item_id, "sha": sha, "paths": paths, "repo": display(where.root, root) or "."})
+    state_commit = None
+    if state_files and not there.local and gitutil.is_repo(where.root):
+        state_commit = gitutil.commit_paths(where.root, state_files,
+                                            ops.bookkeeping_message(where, "salvage", there.name, cycle=there))
+    for k in kept:
+        there = where.load_cycle(there.path, archived=there.archived)
+        item = there.by_id()[k["item"]]
+        ops.note_interrupted(where, there, item, sha=k["sha"], step=step_n, run_id=run_id)
+    if kept or state_commit or unknown:
+        _log(project, cycle, run_id, "salvage", kept=kept, state_commit=state_commit, unknown=unknown)
+    there = where.load_cycle(there.path, archived=there.archived)
+    info = worktree_info(project, cycle) if found else None
+    clean = not unknown
+    return {"kept": kept, "state_commit": state_commit, "unknown": unknown,
+            "in_progress": [i.id for i in there.items if i.status == "in-progress"], "clean": clean,
+            "land": info.get("land") if info and info.get("ahead") else None,
+            "next": f"/rite:run {cycle.name}" if clean else "decide what to do with the files in `unknown`"}
 
 
 # --- the policy ------------------------------------------------------------------------
@@ -821,7 +990,7 @@ def step_env(cfg: dict) -> dict:
 
 
 def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None, run_id: str = "-",
-             n: int = 0) -> dict:
+             n: int = 0, on_start=None) -> dict:
     """One session, from start to end. Its output is read as it comes (`[run].live`): what it is doing
     goes to a file the board serves, the raw stream beside the journal. Past `step_timeout_s` the
     session and whatever it started are killed."""
@@ -855,6 +1024,9 @@ def run_step(project: Project, step: dict, cfg: dict, cycle: Cycle | None = None
                                         start_new_session=os.name == "posix")
             except FileNotFoundError as exc:
                 raise RiteError(f"[run].claude = {cfg['claude']!r} is not a program on PATH ({exc})") from exc
+            if on_start:  # where to find the session when the driver itself cannot be asked
+                with contextlib.suppress(Exception):  # noqa: BLE001
+                    on_start(proc.pid)
             reader = threading.Thread(target=read, args=(proc.stdout,), daemon=True)
             reader.start()
             try:
@@ -1305,6 +1477,12 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
         else:
             project, cycle = prepare_worktree(project, cycle)
         cfg["in_worktree"] = True
+    elif not dry_run:
+        left = cut_short(project, cycle)
+        if left:
+            raise RiteError(f"the last run of {cycle.name} was cut during a step and left {left[0]}"
+                            + (f" (+{len(left) - 1})" if len(left) > 1 else "") + f": `rite run {cycle.name} "
+                            "--stop --safe` keeps the work of the items in progress and lists the rest")
     say = progress or (lambda line: print(line, file=sys.stderr, flush=True))
     reload = lambda: project.load_cycle(cycle.path, archived=cycle.archived)  # noqa: E731
     if cycle.archived:
@@ -1343,12 +1521,17 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
              # where it works: a reader in another process has neither this checkout nor RITE_REPOS
              root=str(project.root), repos={display(project.root, r) or ".": str(r) for r in _repos(project)},
              worktree={"path": str(project.root), "branch": branch_name(cycle)} if cfg.get("in_worktree") else None)
+        stop_flag(project, cycle).unlink(missing_ok=True)  # a request left by a run that ended first
         starts = [e.get("run") for e in [*past, {"run": run_id, "event": "start"}] if e.get("event") == "start"]
         prune_backups(project, [str(r) for r in starts[-5:]])
         try:
             while True:
                 apply_queued(project, reload(), run_id, say)
                 cycle = reload()
+                if stop_flag(project, cycle).exists():  # `rite run --stop --safe`: here, between two steps
+                    stop_flag(project, cycle).unlink(missing_ok=True)
+                    stop = _stop("stopped", f"stopped at the user's request after {len(steps)} step(s)")
+                    break
                 for d in _limit_rounds(project, cycle, int(cfg["max_fix_rounds"]), int(cfg["max_minor_rounds"])):
                     _log(project, cycle, run_id, "decision", id=d["id"], item=d["item"], kind="rounds")
                     say(f"  asked {d['id']}: {d['question']}")
@@ -1395,7 +1578,9 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                      **{k: step[k] for k in ("command", "args", "phase", "why")}, prompt=label,
                      model=step_model(step, cfg, cycle),
                      heads={display(project.root, r) or ".": h for r, h in heads.items()})
-                outcome = run_step(project, step, cfg, cycle, run_id, len(steps) + 1)
+                outcome = run_step(project, step, cfg, cycle, run_id, len(steps) + 1,
+                                   on_start=lambda pid, n=len(steps) + 1: _log(project, cycle, run_id, "step-pid",
+                                                                               n=n, pid=pid))
                 spent += float(outcome["cost_usd"] or 0)
                 by_phase[str(step["phase"])] = by_phase.get(str(step["phase"]), 0.0) + float(outcome["cost_usd"] or 0)
                 cycle = reload()
@@ -1516,6 +1701,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
 
 ADVICE = {
     "decisions": "answer the queue (/rite:decide, or `rite decision answer`), then run again",
+    "stopped": "run again to go on: the items left in progress resume first",
     "gate": "read the phase's review file; run again and the next phase starts",
     "phase-done": "the phase asked for is finished and reviewed; run again without --phase to go on",
     "done": "close the cycle: /rite:close-cycle {cycle}",

@@ -598,7 +598,7 @@
       stopClass(reason) {
         if (['done', 'gate', 'phase-done'].includes(reason)) return 'text-bg-success';
         if (reason === 'decisions') return 'text-bg-warning';
-        if (['max-steps', 'budget', 'dry-run'].includes(reason)) return 'text-bg-secondary';
+        if (['max-steps', 'budget', 'dry-run', 'stopped'].includes(reason)) return 'text-bg-secondary';
         return 'text-bg-danger';
       },
       money(v) { return Number(v || 0).toFixed(2); },

@@ -539,6 +539,27 @@ def cmd_run(project: Project, args) -> int:
                         + str(e.get("prompt") or e.get("detail") or e.get("id") or "") for e in entries)
               or f"no run of {cycle.name} is recorded")
         return EXIT_OK
+    if args.stop or args.safe:
+        if not args.stop:
+            raise RiteError("--safe goes with --stop")
+        res = runmod.stop_run(project, cycle, safe=args.safe, wait=args.wait,
+                              say=None if args.json else (lambda line: print(line, file=sys.stderr, flush=True)))
+        how = {"flag": "stopped between two steps", "term": "stopped (the step under way was killed)",
+               "kill": "killed, with its step", "already": "no run was going"}[res["stopped"]]
+        lines = [f"{cycle.name}: {how}"]
+        for k in res.get("kept", []):
+            lines.append(f"kept {k['item']}'s work in progress: {k['sha']} ({', '.join(k['paths'])})")
+        if res.get("state_commit"):
+            lines.append(f"committed the cycle's state the step left: {res['state_commit']}")
+        for p in res.get("unknown", []) + res.get("left", []):
+            lines.append(f"left uncommitted: {p}")
+        if res.get("in_progress"):
+            lines.append(f"in progress (resume first): {', '.join(res['in_progress'])}")
+        if res.get("land"):
+            lines.append(f"on the run's branch: `{res['land']}` brings it here")
+        lines.append(f"next: {res['next']}")
+        _emit(args, res, "\n".join(lines))
+        return EXIT_OK if res.get("clean", not res.get("left")) else EXIT_FAIL
     if args.note:
         entry = runmod.note(project, cycle, args.note, kind=args.kind, item=args.item)
         _emit(args, entry, f"noted ({entry['kind']}): {entry['text']}")
@@ -1215,6 +1236,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--item", help="with --note: the item it is about")
     s.add_argument("--land", action="store_true",
                    help="fast-forward this branch to the run's branch instead of running")
+    s.add_argument("--stop", action="store_true",
+                   help="stop the run going on this cycle now (the step under way is killed)")
+    s.add_argument("--safe", action="store_true",
+                   help="with --stop: stop between two steps, then keep what the run left for the next one")
+    s.add_argument("--wait", type=float, default=600,
+                   help="with --stop --safe: seconds to let the step under way end before it is killed")
     s.add_argument("--log", action="store_true", help="print the journal of past runs instead of running")
     s.add_argument("--tail", type=int, default=30, help="with --log: the last N entries")
     s.set_defaults(fn=cmd_run)

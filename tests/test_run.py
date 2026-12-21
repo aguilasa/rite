@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fixtures import Fixture, fields
+from fixtures import Fixture, fields, write
 
 FAKE = Path(__file__).with_name("fake_claude.py")
 
@@ -98,9 +98,9 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.calls(), [])
 
     # --- repairs that did not hold -----------------------------------------------------
-    def journal(self, event: str) -> list[dict]:
+    def journal(self, event: str | None = None) -> list[dict]:
         _, out, _ = self.fx.rite("run", "alpha", "--log", "--tail", "200", "--json")
-        return [e for e in json.loads(out)["entries"] if e.get("event") == event]
+        return [e for e in json.loads(out)["entries"] if event is None or e.get("event") == event]
 
     def test_a_closed_fix_whose_verification_is_red_gets_a_fix_of_its_own(self):
         self.given(fix_on={"ALP-TASK-01": "high"}, verification="test -f held.txt", green_at=2)
@@ -685,15 +685,16 @@ class RunTest(unittest.TestCase):
         code, out, _ = self.fx.rite("run", "alpha", "--log", "--json")
         log = json.loads(out)
         self.assertEqual([e["event"] for e in log["entries"]],
-                         ["start", "step-start", "step", "step-start", "step", "step-start", "step", "stop"])
+                         ["start", "step-start", "step-pid", "step", "step-start", "step-pid", "step", "step-start",
+                          "step-pid", "step", "stop"])
         start, first = log["entries"][0], log["entries"][1]
         self.assertEqual(start["limits"]["max_steps"], 40)
         self.assertIn(".", start["repos"])
         self.assertEqual((first["n"], first["command"]), (1, "execute-phase"))
         self.assertTrue(first["heads"]["."])
-        self.assertEqual(log["entries"][2]["closed"], ["ALP-TASK-01", "ALP-TASK-02"])
+        self.assertEqual(log["entries"][3]["closed"], ["ALP-TASK-01", "ALP-TASK-02"])
         self.assertIn("/.git/rite/", log["journal"])
-        self.assertEqual(log["entries"][2]["cost_usd"], 0.5)
+        self.assertEqual(log["entries"][3]["cost_usd"], 0.5)
         self.assertEqual(self.fx.git("status", "--porcelain"), "")
 
     def test_a_step_is_read_as_it_runs_and_its_stream_is_kept(self):
@@ -779,6 +780,125 @@ class RunTest(unittest.TestCase):
         else:
             self.fail(f"the step (pid {step}) outlived the driver")
         self.assertFalse((self.root / ".git/rite/run-alpha.lock").exists())
+
+    # --- stopping a run ----------------------------------------------------------------
+    def start_driver(self, slow: float):
+        import subprocess
+        from fixtures import ROOT
+        self.given(slow=slow)
+        proc = subprocess.Popen([sys.executable, str(ROOT / "bin/rite.py"), "run", "alpha", "--json"],
+                                cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        for _ in range(150):
+            if self.scenario.exists() and "pid" in json.loads(self.scenario.read_text(encoding="utf-8") or "{}"):
+                break
+            time.sleep(0.1)
+        return proc, json.loads(self.scenario.read_text(encoding="utf-8"))["pid"]
+
+    def gone(self, pid: int) -> bool:
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_stop_safe_lets_the_step_end_and_stops_before_the_next(self):
+        proc, _ = self.start_driver(slow=2)
+        code, out, err = self.fx.rite("run", "alpha", "--stop", "--safe", "--wait", "60", "--json")
+        self.assertEqual(code, 0, err + out)
+        res = json.loads(out)
+        self.assertEqual((res["stopped"], res["clean"], res["kept"], res["unknown"]), ("flag", True, [], []))
+        got = json.loads(proc.communicate(timeout=30)[0])
+        self.assertEqual((got["stop"]["reason"], got["ok"], len(got["steps"])), ("stopped", True, 1))
+        self.assertFalse((self.root / ".git/rite/run-alpha.stop").exists())
+        self.assertEqual(self.fx.git("status", "--porcelain"), "")
+        self.assertEqual(self.run_cycle("--dry-run")["next"]["kind"], "step")  # nothing in the way of the next
+
+    def test_stop_kills_the_step_and_the_driver_says_so(self):
+        proc, step = self.start_driver(slow=60)
+        code, out, err = self.fx.rite("run", "alpha", "--stop", "--json")
+        res = json.loads(out)
+        self.assertEqual(res["stopped"], "term", err + out)
+        proc.communicate(timeout=30)
+        self.assertEqual(self.journal("stop")[-1]["reason"], "interrupted")
+        self.assertTrue(self.gone(step), f"the step (pid {step}) outlived the stop")
+        self.assertFalse((self.root / ".git/rite/run-alpha.lock").exists())
+        self.assertIn("step-pid", [e["event"] for e in self.journal()])
+
+    def test_stop_with_no_run_going(self):
+        code, _, err = self.fx.rite("run", "alpha", "--stop")
+        self.assertEqual(code, 1)
+        self.assertIn("no run of alpha is going", err)
+        code, out, err = self.fx.rite("run", "alpha", "--stop", "--safe", "--json")
+        self.assertEqual((code, json.loads(out)["stopped"]), (0, "already"), err)
+
+    def test_salvage_keeps_the_work_of_a_step_cut_short_and_lists_the_rest(self):
+        from rite_lib import run as runmod
+        from rite_lib.model import Project
+        from rite_lib import config
+        self.assertEqual(self.fx.rite("set", "ALP-TASK-01", "--files", "src/a.py")[0], 0)
+        self.fx.git("add", "-A")
+        self.fx.git("commit", "-q", "-m", "chore: files", "--allow-empty")
+        project = Project(config.load(self.root))
+        cycle = project.resolve_cycle("alpha")
+        runmod._log(project, cycle, "r9", "start", pid=999999999)
+        runmod._log(project, cycle, "r9", "step-start", n=1, command="execute-phase", prompt="/rite:execute-phase alpha 1")
+        self.assertEqual(self.fx.rite("mark", "ALP-TASK-01", "in-progress")[0], 0)  # the step's state, not committed
+        write(self.root / "src/a.py", "half done\n")
+        write(self.root / "junk.txt", "scratch\n")
+        code, _, err = self.fx.rite("run", "alpha")
+        self.assertEqual(code, 1)
+        self.assertIn("--stop --safe", err)  # refused before a paid step finds the mess
+        code, out, err = self.fx.rite("run", "alpha", "--stop", "--safe", "--json")
+        self.assertEqual(code, 1, err + out)
+        res = json.loads(out)
+        self.assertEqual([(k["item"], k["paths"]) for k in res["kept"]], [("ALP-TASK-01", ["src/a.py"])])
+        self.assertEqual((res["unknown"], res["in_progress"], res["clean"]), ([".: junk.txt"], ["ALP-TASK-01"], False))
+        self.assertTrue(res["state_commit"])
+        wip = self.fx.git("log", "--format=%B", "-1", res["kept"][0]["sha"])
+        self.assertIn("wip: ", wip)
+        self.assertIn("Refs: ALP-TASK-01", wip)
+        self.assertEqual(self.fx.git("status", "--porcelain").strip(), "?? junk.txt")  # never discarded
+        self.assertIn("**Interrupted**", (self.cyc / "01-harness.md").read_text(encoding="utf-8"))
+        self.assertEqual(self.status("01-harness.md"), "in-progress")
+        self.assertIn("salvage", [e["event"] for e in self.journal()])
+        (self.root / "junk.txt").unlink()
+        self.assertEqual(self.run_cycle("--dry-run")["next"]["prompt"], "/rite:execute-phase alpha 1")
+
+    def test_salvage_works_in_the_runs_own_checkout(self):
+        import shutil
+        import subprocess
+        from fixtures import rite
+        from rite_lib import config, run as runmod
+        from rite_lib.model import Project
+        cache = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.root.parent / f"{self.root.name}-cache")})
+        cache.start()
+        self.addCleanup(cache.stop)
+        self.addCleanup(lambda: shutil.rmtree(os.environ["XDG_CACHE_HOME"], ignore_errors=True))
+        self.assertEqual(self.fx.rite("set", "ALP-TASK-01", "--files", "src/a.py")[0], 0)
+        self.fx.git("add", "-A")
+        self.fx.git("commit", "-q", "-m", "chore: files", "--allow-empty")
+        head = self.fx.git("rev-parse", "HEAD").strip()
+        home = Project(config.load(self.root))
+        cycle = home.resolve_cycle("alpha")
+        inside, _ = runmod.prepare_worktree(home, cycle)
+        runmod._log(home, cycle, "r9", "start", root=str(inside.root),
+                    worktree={"path": str(inside.root), "branch": runmod.branch_name(cycle)})
+        self.assertEqual(rite(inside.root, "mark", "ALP-TASK-01", "in-progress")[0], 0)
+        write(inside.root / "src/a.py", "half done\n")
+        code, out, err = self.fx.rite("run", "alpha", "--stop", "--safe", "--json")
+        self.assertEqual(code, 0, err + out)
+        res = json.loads(out)
+        self.assertEqual(([k["item"] for k in res["kept"]], res["clean"], res["land"]),
+                         (["ALP-TASK-01"], True, "rite run alpha --land"))
+        on_branch = subprocess.run(["git", "-C", str(inside.root), "log", "--format=%s", "-3"],
+                                   capture_output=True, text=True, check=True).stdout
+        self.assertIn("wip: ", on_branch)
+        self.assertEqual(subprocess.run(["git", "-C", str(inside.root), "status", "--porcelain"],
+                                        capture_output=True, text=True).stdout, "")
+        self.assertEqual(self.fx.git("rev-parse", "HEAD").strip(), head)  # nothing moved here
 
     def test_a_second_driver_on_the_same_cycle_is_refused(self):
         lock = self.root / ".git/rite/run-alpha.lock"
