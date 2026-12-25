@@ -122,9 +122,11 @@
             </div>
             <div class="col-md-4" v-if="cycle.run.current && cycle.run.running && !(cycle.run.limits.step_timeout_s > 0)">
               <div class="d-flex justify-content-between"><span>This step</span><span>{{ dur(since(cycle.run.current.at)) }}, no time limit</span></div>
+              <div v-if="usualText" class="text-secondary text-end" data-usual>{{ usualText }}</div>
             </div>
             <div class="col-md-4" v-if="cycle.run.current && cycle.run.running && cycle.run.limits.step_timeout_s > 0">
               <div class="d-flex justify-content-between"><span>This step</span><span>{{ dur(since(cycle.run.current.at)) }} of {{ dur(cycle.run.limits.step_timeout_s) }}</span></div>
+              <div v-if="usualText" class="text-secondary text-end" data-usual>{{ usualText }}</div>
               <div class="progress" style="height: 6px"><div class="progress-bar" :class="barClass(since(cycle.run.current.at) / cycle.run.limits.step_timeout_s)" :style="{ width: pct(since(cycle.run.current.at) / cycle.run.limits.step_timeout_s) }"></div></div>
             </div>
           </div>
@@ -135,7 +137,8 @@
               <span v-if="i" class="text-secondary">→</span>
               <span class="badge" :class="{ 'text-bg-info': st.state === 'now', 'text-bg-success': st.state === 'done', 'text-bg-light border': st.state === 'todo', 'text-bg-light text-secondary': st.state === '—' }">{{ st.name }}<span v-if="st.state === 'done'"> ✓</span><span v-if="st.state === 'now'"> …</span></span>
             </template>
-            <span v-if="cycle.run.estimate && cycle.run.estimate.steps.length" class="text-secondary ms-2" :title="'priced by ' + cycle.run.estimate.basis">about ${{ money(cycle.run.estimate.low_usd) }}–${{ money(cycle.run.estimate.high_usd) }} more for {{ cycle.run.estimate.steps.length }} step(s) left</span>
+            <span v-if="cycle.run.estimate && cycle.run.estimate.steps.length" class="text-secondary ms-2"
+                  :title="'priced by ' + cycle.run.estimate.basis + (cycle.run.estimate.time_basis ? '; timed ' + cycle.run.estimate.time_basis : '')">about ${{ money(cycle.run.estimate.low_usd) }}–${{ money(cycle.run.estimate.high_usd) }}<template v-if="cycle.run.estimate.low_s"> and {{ approx(cycle.run.estimate.low_s) }}–{{ approx(cycle.run.estimate.high_s).slice(1) }}</template> more for {{ cycle.run.estimate.steps.length }} step(s) left</span>
           </div>
 
           <div v-if="cycle.run.current" class="alert py-2 mb-2" :class="cycle.run.running ? 'alert-info' : 'alert-warning'">
@@ -537,6 +540,14 @@
     computed: {
       current() { return this.filters[this.route.tab]; },
       live() { const c = this.cycle.run && this.cycle.run.current; return c ? c.live : null; },
+      // the step under way against how long its kind usually takes here, for the items it started with
+      usualText() {
+        const c = this.cycle.run && this.cycle.run.current;
+        if (!c || !this.cycle.run.running || !c.expected_s) return '';
+        const left = c.expected_s - this.since(c.at);
+        return left >= 0 ? `usually ${this.approx(c.expected_s)} (about ${this.approx(left)} left)`
+                         : `past its usual ${this.approx(c.expected_s)} by ${this.approx(-left)}`;
+      },
       budget() { return Number((this.cycle.run.limits || {}).budget_usd) || 0; },
       // the items a running step has in hand
       working() {
@@ -606,6 +617,11 @@
       barClass(ratio) { return ratio >= 1 ? 'bg-danger' : ratio >= 0.8 ? 'bg-warning' : ''; },
       // seconds since an ISO time, by the server's clock (the page may be on another machine)
       since(iso) { return iso ? Math.max(0, (this.now + this.skew - Date.parse(iso)) / 1000) : 0; },
+      // an estimate, rounded to the minute: ~8m, ~1h 20m
+      approx(seconds) {
+        const m = Math.max(1, Math.round((Number(seconds) || 0) / 60));
+        return m < 60 ? '~' + m + 'm' : '~' + Math.floor(m / 60) + 'h' + (m % 60 ? ' ' + String(m % 60).padStart(2, '0') + 'm' : '');
+      },
       dur(seconds) {
         const s = Math.round(Number(seconds) || 0);
         if (s < 60) return s + 's';

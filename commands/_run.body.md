@@ -16,7 +16,8 @@ and never repair what a run left wrong unless the user asks.
 1. `rite resolve-cycle [cycle] --json`; several live cycles and none named → ask which, never guess.
 2. `rite run <c> [flags] --dry-run --json`. `next.kind` is `stop` → go to step 5 with that stop,
    starting nothing. Otherwise say in one line what starts (`next.prompt`, `next.why`) and the limits
-   in force (`limits`: steps, budget — "no budget limit" when it is 0).
+   in force (`limits`: steps, budget — "no budget limit" when it is 0), and, when `estimate.low_s` is
+   set, about how long to the next stop (`low_s`–`high_s`, approximate).
    `limits.bash` empty → the user has not said what a step may run: ask before starting, one
    AskUserQuestion call with two questions. **What may a step run?** — `sandbox` (any command, in a
    checkout of its own, confined by the OS sandbox: writes only there, no network), `open` (the same

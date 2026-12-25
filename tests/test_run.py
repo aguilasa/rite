@@ -250,6 +250,40 @@ class RunTest(unittest.TestCase):
         self.assertEqual((est["steps"], est["low_usd"]), (["execute-phase", "review-all", "review-phase"], 1.5))
         self.assertGreater(est["high_usd"], est["low_usd"])
 
+    def test_the_time_left_is_the_median_per_item_of_the_steps_run_here(self):
+        from rite_lib import config, run as runmod
+        from rite_lib.model import Project
+        self.given()
+        est = self.run_cycle("--dry-run")["estimate"]
+        self.assertEqual((est["low_s"], est["time_basis"]), (None, ""))  # nothing ran here: no invented time
+        self.assertNotIn("to the next stop", self.fx.rite("run", "alpha", "--dry-run")[1])
+        self.run_cycle()
+        starts = self.journal("step-start")
+        self.assertEqual([(e["command"], e["units"]) for e in starts],
+                         [("execute-phase", 2), ("review-all", 2), ("review-phase", 1)])
+        self.assertEqual([e["units"] for e in self.journal("step")], [2, 2, 1])
+        project = Project(config.load(self.root))
+        cycle = project.resolve_cycle("alpha")
+        past = [{"event": "step", "command": "execute-phase", "seconds": 200, "units": 2},
+                {"event": "step", "command": "execute-phase", "seconds": 240, "units": 2},
+                {"event": "step", "command": "review-phase", "seconds": 90},
+                {"event": "step", "command": "execute-phase", "seconds": 9999, "units": 1, "timed_out": True}]
+        durations = runmod._durations(past)
+        self.assertEqual(runmod.step_seconds("execute-phase", 3, durations), 330)  # 110 per task
+        self.assertEqual(runmod.step_seconds("review-phase", 1, durations), 90)  # an older journal: per step
+        self.assertIsNone(runmod.step_seconds("fix-all", 2, durations))
+        est = runmod.estimate(cycle, past)
+        self.assertEqual((est["steps"], est["units"]), (["execute-phase", "review-all", "review-phase"], [1, 1, 1]))
+        self.assertEqual((est["low_s"], est["partial"]), (110 + 90, True))  # phase 2 has one task left
+        self.assertEqual((runmod.human(200), runmod.human(4800), runmod.human(3600)), ("~3m", "~1h 20m", "~1h"))
+        self.assertIn("to the next stop", self.fx.rite("run", "alpha", "--dry-run")[1])
+        others = [{"event": "step", "command": "fix-all", "seconds": 60, "units": 1},
+                  {"event": "step", "command": "fix-all", "seconds": 80, "units": 1},
+                  {"event": "step", "command": "execute-phase", "seconds": 1, "units": 1}]
+        mixed = runmod.durations_of(past, others)
+        self.assertEqual(runmod.step_seconds("fix-all", 2, mixed), 140)  # another cycle's, for a kind not run here
+        self.assertEqual(runmod.step_seconds("execute-phase", 1, mixed), 110)  # its own wins
+
     def test_a_phase_stops_at_its_own_budget(self):
         self.configure("phase_budget_usd = 0.9\n")
         self.given()

@@ -1386,32 +1386,144 @@ def _history(past: list[dict]) -> dict[str, list[float]]:
     return costs
 
 
-def estimate(cycle: Cycle, past: list[dict], only_phase: str | None = None) -> dict:
+EXECUTE = ("execute", "execute-phase", "execute-batch")
+REVIEW = ("review", "review-all")
+FIX = ("fix", "fix-all")
+
+
+def _phase_of(step: dict, cycle: Cycle) -> str | None:
+    ph = step.get("phase")
+    return str(ph) if ph is not None else None
+
+
+def units(cycle: Cycle, step: dict) -> int:
+    """How many items a step has in hand when it starts: what its time is measured against."""
+    command = str(step.get("command"))
+    ph = _phase_of(step, cycle)
+    if command not in (*EXECUTE, *REVIEW, *FIX):
+        return 1
+    tasks, fixes = items_in(cycle, [ph] if ph is not None else phasemod.phases(cycle))
+    index = cycle.by_id()
+    if command == "execute":
+        return 1
+    if command in EXECUTE:  # a phase runs in waves: the tasks waiting on another in it are its work too
+        n = sum(1 for t in tasks if t.status in ("pending", "in-progress"))
+    elif command in REVIEW:
+        n = sum(1 for t in tasks if t.status == "done" and t.fields.get("reviewed_on") == "pending")
+    else:
+        n = sum(1 for f in fixes if f.status in OPEN_FIX_STATUSES and f.status != "blocked"
+                and not selection.unmet_deps(f, index))
+    return max(n, 1)
+
+
+def _durations(past: list[dict]) -> dict[str, dict[str, list[float]]]:
+    """Seconds each kind of step took here: per item it had in hand (journals that counted them), and per step."""
+    out: dict[str, dict[str, list[float]]] = {}
+    for e in past:
+        if e.get("event") != "step" or e.get("timed_out") or not isinstance(e.get("seconds"), (int, float)):
+            continue
+        d = out.setdefault(str(e.get("command")), {"per_unit": [], "per_step": []})
+        d["per_step"].append(float(e["seconds"]))
+        if isinstance(e.get("units"), int) and e["units"] > 0:
+            d["per_unit"].append(float(e["seconds"]) / e["units"])
+    return out
+
+
+def other_steps(project: Project, cycle: Cycle) -> list[dict]:
+    """The steps the runs of this repository's other cycles took: what times a kind of step a new
+    cycle has not run yet."""
+    out: list[dict] = []
+    with contextlib.suppress(OSError, RiteError):
+        for path in sorted(run_dir(project).glob("run-*.jsonl")):
+            if path.name == f"run-{cycle.name}.jsonl":
+                continue
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if '"event": "step"' in line:
+                    with contextlib.suppress(json.JSONDecodeError):
+                        out.append(json.loads(line))
+    return out
+
+
+def durations_of(past: list[dict], others: list[dict] = ()) -> dict[str, dict[str, list[float]]]:
+    """This cycle's own step times; a kind it never ran takes those of the repository's other cycles."""
+    own, rest = _durations(past), _durations(list(others))
+    return {**{k: v for k, v in rest.items() if k not in own}, **own}
+
+
+def step_seconds(command: str, n: int, durations: dict) -> float | None:
+    """What a step of this kind with ``n`` items usually takes here; None before one ran."""
+    import statistics
+    d = durations.get(command) or {}
+    if len(d.get("per_unit") or []) >= 2:
+        return statistics.median(d["per_unit"]) * max(n, 1)
+    if d.get("per_step"):
+        return statistics.median(d["per_step"])
+    return None
+
+
+def human(seconds: float | None) -> str:
+    """A duration rounded the way an estimate deserves: ~8m, ~1h 20m."""
+    if seconds is None:
+        return "?"
+    m = max(1, round(seconds / 60))
+    return f"~{m}m" if m < 60 else f"~{m // 60}h" + (f" {m % 60:02d}m" if m % 60 else "")
+
+
+def expected(cycle: Cycle, current: dict, past: list[dict], others: list[dict] = ()) -> float | None:
+    """How long the step under way usually takes here, for the items it started with."""
+    n = current.get("units")
+    return step_seconds(str(current.get("command")), int(n) if isinstance(n, int) else 1, durations_of(past, others))
+
+
+def estimate(cycle: Cycle, past: list[dict], only_phase: str | None = None, others: list[dict] = ()) -> dict:
     """The steps a run would take if no review found anything (`low`) and if each phase needed one
     round of fixes (`high`), priced by what steps of each kind cost here before — or, with no history,
-    by a measurement on a small example, which a real repository will exceed."""
+    by a measurement on a small example, which a real repository will exceed. Their time is the median
+    seconds per item of the steps run here; with none run yet, there is no time."""
     import statistics
     costs = _history(past)
+    durations = durations_of(past, others)
+    own = _durations(past)
     price = lambda c: statistics.median(costs[c]) if costs.get(c) else MEASURED_USD.get(c, 0.3)  # noqa: E731
     low: list[str] = []
+    counts: list[int] = []
     rounds = 0
     for ph in phasemod.phases(cycle):
         if only_phase is not None and ph != only_phase:
             continue
         tasks, fixes = items_in(cycle, [ph])
-        if any(t.status in ("pending", "in-progress", "blocked") for t in tasks):
+        todo = sum(1 for t in tasks if t.status in ("pending", "in-progress", "blocked"))
+        waiting = sum(1 for t in tasks if t.status == "done" and t.fields.get("reviewed_on") == "pending")
+        if todo:
             low += ["execute-phase", "review-all"]
-        elif any(t.status == "done" and t.fields.get("reviewed_on") == "pending" for t in tasks):
+            counts += [todo, todo + waiting]
+        elif waiting:
             low.append("review-all")
-        if any(f.status in ("pending", "in-progress") for f in fixes):
+            counts.append(waiting)
+        open_fixes = sum(1 for f in fixes if f.status in ("pending", "in-progress"))
+        if open_fixes:
             low.append("fix-all")
+            counts.append(open_fixes)
         if not review_file(cycle, ph).is_file():
             low.append("review-phase")
+            counts.append(1)
             rounds += 1
-    return {"steps": low, "low_usd": round(sum(map(price, low)), 2),
+    times = [step_seconds(c, n, durations) for c, n in zip(low, counts)]
+    known = [t for t in times if t is not None]
+    low_s = round(sum(known)) if known else None
+    fix_round = step_seconds("fix-all", 2, durations) or 0
+    review_round = step_seconds("review-all", 2, durations) or 0
+    measured = sum(len(d["per_unit"]) for d in durations.values())
+    return {"steps": low, "units": counts, "low_usd": round(sum(map(price, low)), 2),
             "high_usd": round(sum(map(price, low)) + rounds * 2 * price("fix-all"), 2),
             "basis": "this repository's own steps" if costs else "a small example (no step was run here yet)",
-            "samples": {c: len(v) for c, v in costs.items()}}
+            "samples": {c: len(v) for c, v in costs.items()},
+            "low_s": low_s, "high_s": round(low_s + rounds * (fix_round + review_round)) if low_s is not None else None,
+            "partial": bool(known) and len(known) < len(times),
+            "time_basis": (f"per item, from {measured} step(s) here"
+                           + ("" if set(durations) <= set(own) else ", other cycles' for kinds this one has not run")
+                           if measured else
+                           "per step (the journal did not count items yet)" if durations else "")}
 
 
 def _anomaly(past: list[dict], steps: list[dict], record: dict, factor: float) -> str | None:
@@ -1493,7 +1605,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
         step = next_step(cycle, gate=cfg["phase_gate"], acked=acked, only_phase=only_phase)
         return {"cycle": cycle.name, "dry_run": True, "next": step, "steps": [], "cost_usd": 0.0,
                 "stop": _stop("dry-run", "nothing was run"), "worktree": shown,
-                "estimate": estimate(cycle, past, only_phase),
+                "estimate": estimate(cycle, past, only_phase, other_steps(project, cycle)),
                 "limits": {**{k: cfg[k] for k in ("max_steps", "budget_usd", "step_budget_usd", "max_fix_rounds",
                                                   "phase_gate", "step_timeout_s")},
                            "bash": mode if decided else "", "sandbox_problem": sandbox_problem()},
@@ -1562,7 +1674,10 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 if step["recheck"]:  # one look per run: a second finds what the first did
                     tried.update(i.id for i in cycle.items if i.status == "blocked")
                 label = step["prompt"]
-                say(f"[{len(steps) + 1}] {label} — {step['why']}")
+                step_units = units(cycle, step)
+                usual = step_seconds(step["command"], step_units,
+                                     durations_of(read_journal(project, cycle), other_steps(project, cycle)))
+                say(f"[{len(steps) + 1}] {label} — {step['why']}" + (f" (usually {human(usual)})" if usual else ""))
                 if step["command"] == "second-review":  # asked once, whatever it finds
                     _log(project, cycle, run_id, "second-review", item=step["args"][1])
                 before_print = fingerprint(project, cycle)
@@ -1576,7 +1691,7 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                         gitutil.run(root, "update-ref", backup, head, check=False)
                 _log(project, cycle, run_id, "step-start", n=len(steps) + 1,
                      **{k: step[k] for k in ("command", "args", "phase", "why")}, prompt=label,
-                     model=step_model(step, cfg, cycle),
+                     model=step_model(step, cfg, cycle), units=step_units,
                      heads={display(project.root, r) or ".": h for r, h in heads.items()})
                 outcome = run_step(project, step, cfg, cycle, run_id, len(steps) + 1,
                                    on_start=lambda pid, n=len(steps) + 1: _log(project, cycle, run_id, "step-pid",
@@ -1587,7 +1702,8 @@ def run(project: Project, cycle: Cycle, *, only_phase: str | None = None, dry_ru
                 findings = [str(f) for f in checkmod.run(project, [cycle], quick=True) if f.level == "error"]
                 generated: list[str] = []
                 problems = audit(project, heads, generated, backup=backup)
-                record = {"n": len(steps) + 1, **{k: step[k] for k in ("command", "args", "phase", "why")},
+                record = {"n": len(steps) + 1, "units": step_units,
+                          **{k: step[k] for k in ("command", "args", "phase", "why")},
                           "prompt": label,
                           **outcome, "changed": fingerprint(project, cycle) != before_print,
                           "closed": [i.id for i in cycle.items if i.status == "done" and i.id not in done_before],
@@ -1734,7 +1850,10 @@ def render(result: dict) -> str:
         return (f"rite run {result['cycle']}: would start with {step['prompt']} — {step['why']}\n"
                 f"  {' '.join(result['command'][:3])} …\n"
                 f"  about ${est['low_usd']:.2f} if no review finds anything, ${est['high_usd']:.2f} with a round "
-                f"of fixes per phase ({len(est['steps'])} step(s); priced by {est['basis']})")
+                f"of fixes per phase ({len(est['steps'])} step(s); priced by {est['basis']})"
+                + (f"\n  about {human(est['low_s'])}–{human(est['high_s']).lstrip('~')} to the next stop"
+                   + (" (some steps not measured yet)" if est.get("partial") else "") + f" ({est['time_basis']})"
+                   if est.get("low_s") else ""))
     lines = [f"rite run {result['cycle']}: {len(result['steps'])} step(s)"
              + (f", ${result['cost_usd']:.2f}" if result["cost_usd"] else "")]
     for s in result["steps"]:

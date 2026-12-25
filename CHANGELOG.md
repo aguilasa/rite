@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. Versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **How long a run has left, approximately**: each step is timed by the items it has in hand (the
+  journal now counts them, `units`) and the median seconds per item of its kind here, or of the
+  repository's other cycles for a kind this one never ran; nothing is shown before any step ran.
+  `rite run --dry-run` says about how long to the next stop (`estimate.low_s`/`high_s`), the driver
+  how long each step usually takes as it starts it, and the board the time left of the step under way
+  and of the run, beside its cost.
+
 ## [0.45.0] — 2026-12-21
 
 ### Added

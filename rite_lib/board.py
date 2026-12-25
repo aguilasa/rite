@@ -285,7 +285,8 @@ class Board:
         for e in last[1:]:
             kind = e.get("event")
             if kind == "step-start":
-                current = {k: e.get(k) for k in ("n", "command", "args", "phase", "why", "prompt", "model", "at", "heads")}
+                current = {k: e.get(k) for k in ("n", "command", "args", "phase", "why", "prompt", "model", "at", "heads",
+                                                 "units")}
             elif kind == "step":
                 current = None
                 steps.append({k: e.get(k) for k in (
@@ -317,8 +318,12 @@ class Board:
                     out["worktree"] = {**start["worktree"], "ahead": info.get("ahead"), "land": info.get("land")}
         with contextlib.suppress(Exception):  # noqa: BLE001
             out["rail"] = _rail(cycle, steps, current if running else None, start.get("phase"))
-            out["estimate"] = {k: v for k, v in runmod.estimate(cycle, entries, start.get("phase")).items()
-                               if k in ("steps", "low_usd", "high_usd", "basis")}
+            others = runmod.other_steps(project, cycle)
+            out["estimate"] = {k: v for k, v in runmod.estimate(cycle, entries, start.get("phase"), others).items()
+                               if k in ("steps", "low_usd", "high_usd", "basis", "low_s", "high_s", "partial",
+                                        "time_basis")}
+            if current is not None and stop is None:
+                current["expected_s"] = runmod.expected(cycle, current, entries, others)
             if not running:  # what would run next, were it started again: read from the state, costs nothing
                 acked = {str(e.get("phase")) for e in entries if e.get("event") == "stop" and e.get("reason") == "gate"}
                 nxt = runmod.next_step(cycle, gate=start.get("gate") or "human", acked=acked,

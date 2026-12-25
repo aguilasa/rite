@@ -97,6 +97,12 @@ tried. `[run].model_escalate` names a stronger model for a fix step once such a 
 - `rite run --dry-run` prices the steps ahead: `low` if no review finds anything, `high` with one
   round of fixes per phase, by the median of what each kind of step cost in this repository — or, before
   any ran here, by a measurement on a small example, which a real repository exceeds.
+- It times them too, approximately: each step's items (the tasks a phase still has, those awaiting
+  review, the open fixes) times the median seconds per item that kind of step took here (`low_s`,
+  `high_s`; older journals, which did not count items, give the median per step). A kind this cycle
+  never ran takes the times of the repository's other cycles; with no step run here at all there is no
+  time, rather than an invented one. The driver says how long each step usually takes as it starts it,
+  and the board shows the time left of the step under way and of the run to its next stop.
 - Limits: `budget_usd` for the run, `phase_budget_usd` for a phase (past runs included),
   `step_budget_usd` for one session, `max_steps`. A step several times dearer than its kind stops the
   run (`anomaly`).

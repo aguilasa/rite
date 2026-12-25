@@ -224,6 +224,24 @@ class BoardTest(unittest.TestCase):
         run = self.run_of()
         self.assertEqual((run["running"], run["stop"], run["current"]["n"]), (False, None, 1))
 
+    def test_a_step_under_way_says_how_long_its_kind_usually_takes(self):
+        from rite_lib import run as runmod
+        project, cycle = self.journal(
+            ("start", {"run": "r0"}),
+            ("step", {"run": "r0", "n": 1, "command": "execute-phase", "seconds": 300, "units": 2, "changed": True}),
+            ("step", {"run": "r0", "n": 2, "command": "execute-phase", "seconds": 500, "units": 2, "changed": True}),
+            ("stop", {"run": "r0", "reason": "gate", "detail": "x"}),
+            ("start", {"pid": os.getpid(), "limits": {"max_steps": 40}}),
+            ("step-start", {"n": 1, "command": "execute-phase", "args": ["alpha", "1"], "phase": "1",
+                            "prompt": "/rite:execute-phase alpha 1", "units": 3}))
+        lock = runmod.run_dir(project) / "run-alpha.lock"
+        lock.write_text(str(os.getpid()), encoding="ascii")
+        self.addCleanup(lambda: lock.unlink(missing_ok=True))
+        run = self.run_of()
+        self.assertEqual((run["running"], run["current"]["units"], run["current"]["expected_s"]), (True, 3, 600))
+        self.assertTrue(run["estimate"]["low_s"])
+        self.assertIn("per item", run["estimate"]["time_basis"])
+
     def test_a_stopped_run_says_what_each_step_did_and_what_is_next(self):
         self.journal(
             ("start", {"run": "r0"}), ("step", {"run": "r0", "n": 1, "prompt": "/rite:execute alpha", "seconds": 30,
